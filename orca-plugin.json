@@ -1,0 +1,30 @@
+{
+  "manifestVersion": 2,
+  "id": "source-control",
+  "name": "Source Control",
+  "version": "0.1.0",
+  "description": "A VS Code-style Source Control panel: staged and unstaged changes, commit, diffs, branches and sync.",
+  "engines": {
+    "orca": ">=1.4.248"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "panels": [
+      {
+        "id": "source-control",
+        "title": "Source Control",
+        "icon": "branch",
+        "entry": "src/panel.tsx",
+        "ui": "components"
+      }
+    ],
+    "events": [{ "on": "workspace.changed" }]
+  },
+  "capabilities": [
+    { "kind": "workspace:read" },
+    { "kind": "workspace:write" },
+    { "kind": "storage:own" }
+  ]
+}
