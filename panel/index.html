@@ -291,6 +291,15 @@
   .xrow.pr .xsub { margin-top: 2px; }
   .xrow.pr .xmeta { align-self: center; }
   .prtabs { padding: 6px 12px 8px 22px; gap: 6px; }
+  .prproblem { display: flex; gap: 10px; margin: 6px 12px 4px 22px; padding: 12px; border: 1px solid var(--line); border-radius: var(--r-md, 8px); background: var(--orca-card, transparent); }
+  .prproblem .ficon { margin-top: 1px; color: var(--dim); }
+  .ppbody { display: flex; flex-direction: column; gap: 4px; min-width: 0; font-size: 12px; line-height: 1.45; }
+  .ppbody b { font-weight: 600; color: var(--orca-foreground); }
+  .ppbody span { color: var(--dim); }
+  .ppacts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+  .ppbtn { padding: 3px 10px; border: 1px solid var(--line); border-radius: var(--r-sm, 6px); font-size: 12px; color: var(--orca-foreground); }
+  .ppbtn:hover { background: var(--hover); }
+  .ppbtn code { font-family: var(--mono, ui-monospace, monospace); font-size: 11px; }
   .prempty { margin: 6px 12px 4px 22px; padding: 14px 10px; text-align: center; color: var(--dim); border: 1px dashed var(--line); border-radius: 6px; }
   #notices { position: relative; z-index: 60; }
   .pfv-sec .pfmeta { margin-left: auto; display: flex; gap: 2px; }
@@ -579,7 +588,7 @@ const state = {
   // Commit avatars: 'ask' (not decided yet) and 'no' show initials; 'yes' fetches pictures, cached per email.
   avatarPhotos: 'ask', avatarCache: {}, avatarLoading: false,
   // Pull requests: the current branch's PR (or whether one can be made), and the listed ones per filter.
-  prCurrent: null, prAt: 0, prFilter: 'mine', prList: { mine: null, review: null, all: null, closed: null }, prLimit: { mine: 10, review: 10, all: 10, closed: 10 }, prHasMore: {}, prListAt: 0, prLoading: false, prError: null
+  prCurrent: null, prAt: 0, prFilter: 'mine', prList: { mine: null, review: null, all: null, closed: null }, prLimit: { mine: 10, review: 10, all: 10, closed: 10 }, prHasMore: {}, prListAt: 0, prLoading: false, prError: null, prProblem: null
 }
 const EXPLORE_REQUEST = { branches: 'scm.exploreBranches', remotes: 'scm.exploreRemotes', tags: 'scm.exploreTags', contributors: 'scm.exploreContributors' }
 const WORKTREE_TTL = 15000
@@ -701,7 +710,7 @@ async function loadExtras() {
   }
   if (prListDue && !state.prListPending) {
     state.prListPending = true
-    req('scm.prList', { filter, limit: state.prLimit[filter] }).then((v) => { state.prListAt = Date.now(); state.prError = null; state.prList[filter] = v.prs; state.prHasMore[filter] = v.hasMore }, (e) => { state.prListAt = Date.now(); state.prError = (e && e.message) || String(e) })
+    req('scm.prList', { filter, limit: state.prLimit[filter] }).then((v) => { state.prListAt = Date.now(); state.prError = null; state.prProblem = v.problem || null; state.prList[filter] = v.prs; state.prHasMore[filter] = v.hasMore }, (e) => { state.prListAt = Date.now(); state.prError = (e && e.message) || String(e) })
       .finally(() => { state.prListPending = false; render(); saveSnapshot() })
   }
   const [branches, log, stashes, history, worktrees, explore] = await Promise.all([
@@ -1413,7 +1422,7 @@ function renderPrBar() {
         `<span class="grow"></span>${btn('external', 'Open on GitHub', 'prBrowser', `data-number="${c.pr.number}"`)}</div>`
     } else if (!c.supported && c.repo && c.reason) {
       // A GitHub repo whose pull requests cannot be reached (gh missing or signed out): say why, quietly.
-      h = `<div class="quiet prhint" title="${esc(c.reason)}">Pull requests: ${esc(c.reason.length > 72 ? c.reason.slice(0, 71) + '…' : c.reason)}</div>`
+      h = `<div class="quiet prhint" title="${esc(c.problem ? c.problem.detail : c.reason)}">Pull requests: ${esc(c.reason.length > 72 ? c.reason.slice(0, 71) + '…' : c.reason)}</div>`
     }
   }
   setHTML($('prbar'), h)
@@ -1520,9 +1529,18 @@ async function loadPrList(filter, more) {
   state.prLoading = true; state.prError = null; render()
   try {
     const r = await req('scm.prList', { filter, limit: state.prLimit[filter] || PR_FIRST_PAGE })
+    state.prProblem = r.problem || null
     state.prList[filter] = r.prs; state.prHasMore[filter] = r.hasMore
   } catch (e) { state.prError = (e && e.message) || String(e); if (more) state.prLimit[filter] -= PR_NEXT_PAGE }
   state.prLoading = false; state.prListAt = Date.now(); render()
+}
+
+/** What is wrong and what to do about it, in place of the list. */
+function prProblemHTML(p) {
+  const ic = p.kind === 'offline' ? 'cloud' : 'pr'
+  return `<div class="prproblem ${esc(p.kind)}"><span class="ficon">${icon(ic)}</span><div class="ppbody"><b>${esc(p.title)}</b><span>${esc(p.detail)}</span>` +
+    `<div class="ppacts"><button class="ppbtn" data-act="reloadPrs">Retry</button>` +
+    (p.command ? `<button class="ppbtn" data-act="copyCmd" data-cmd="${esc(p.command)}" title="Copy the command to run in a terminal">Copy <code>${esc(p.command)}</code></button>` : '') + `</div></div></div>`
 }
 
 function renderPrs() {
@@ -1530,8 +1548,11 @@ function renderPrs() {
   const list = state.prList[state.prFilter]
   let h = secHeader('prs', 'Pull Requests', btn('plus', 'Create PR', 'prForm') + btn('refresh', 'Refresh', 'reloadPrs'))
   if (open) {
-    h += '<div class="prtabs">' + PR_FILTERS.map((f) => `<button class="prtab ${f.id === state.prFilter ? 'on' : ''}" data-act="prFilter" data-f="${f.id}">${f.label}</button>`).join('') + '</div>'
-    if (state.prError) h += `<div class="prempty" style="color:var(--orca-destructive,#f48771)" title="${esc(state.prError)}">${esc(state.prError.length > 120 ? state.prError.slice(0, 119) + '…' : state.prError)}</div>`
+    // When GitHub cannot be asked at all (no access, signed out, offline), the tabs would only repeat the same failure.
+    if (state.prProblem) h += prProblemHTML(state.prProblem)
+    else h += '<div class="prtabs">' + PR_FILTERS.map((f) => `<button class="prtab ${f.id === state.prFilter ? 'on' : ''}" data-act="prFilter" data-f="${f.id}">${f.label}</button>`).join('') + '</div>'
+    if (state.prProblem) { /* shown above */ }
+    else if (state.prError) h += `<div class="prempty" style="color:var(--orca-destructive,#f48771)" title="${esc(state.prError)}">${esc(state.prError.length > 120 ? state.prError.slice(0, 119) + '…' : state.prError)}</div>`
     else if (!list) h += state.prLoading ? skCards(3) : '<div class="prempty">Nothing loaded yet.</div>'
     else if (!list.length) h += `<div class="prempty">No pull requests.</div>`
     else h += '<div class="prlist">' + list.map((pr) =>
@@ -2091,6 +2112,7 @@ const actions = {
   prBrowser(el) { run(() => req('scm.prBrowser', { number: Number(el.dataset.number) })) },
   prCheckout(el) { mutate('scm.prCheckout', { number: Number(el.dataset.number) }) },
   prFilter(el) { state.prFilter = el.dataset.f; render(); void loadPrList(el.dataset.f) },
+  copyCmd(el) { copyText(el.dataset.cmd, 'Command') },
   reloadPrs() { void loadPrList(state.prFilter) },
   prMore() { if (!state.prLoading) void loadPrList(state.prFilter, true) },
   exploreTab(el) { state.explorerTab = el.dataset.tab; render(); loadExplorer(el.dataset.tab) },

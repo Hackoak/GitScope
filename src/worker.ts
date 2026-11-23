@@ -12,7 +12,7 @@ import type { ScmPrCompare, ScmStatus } from 'orca'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { assertSafeBranch, assertSafePaths, coded, parseStatus } from './git'
 import { avatarUrl, fetchAvatar } from './avatars'
-import { defaultBody, defaultTitle, githubRepo, mapPr, mapPrDetail, mapTimeline, splitDiffByFile, TIMELINE_QUERY } from './github'
+import { classifyGhError, defaultBody, defaultTitle, githubRepo, mapPr, mapPrDetail, mapTimeline, splitDiffByFile, TIMELINE_QUERY } from './github'
 import { claudeArgs, cleanMessage } from './commitMessage'
 import { buildPrMessage, parsePrResponse, PR_SYSTEM_PROMPT } from './prPrompt'
 import { HISTORY_FORMAT, parseChanges, parseHistory, pullRequestUrl, remoteBranchUrl, remoteRepoUrl, remoteCommitUrl, remoteFileUrl, remoteTreeUrl } from './commits'
@@ -956,6 +956,22 @@ export default function activate(orca: OrcaWorkerApi): void {
     return raw ? mapPr(raw) : null
   }
 
+  /** Which GitHub account `gh` is using, for the "your account can't see this repository" message. Best effort. */
+  async function ghAccount(cwd: string): Promise<string | null> {
+    try {
+      return (await runGh(cwd, ['api', 'user', '--jq', '.login'])).trim() || null
+    } catch {
+      return null
+    }
+  }
+
+  async function problemFor(cwd: string, e: unknown, nwo: string) {
+    const text = e instanceof Error ? e.message : String(e)
+    const base = classifyGhError(text, nwo)
+    // The account name only helps when the answer is "that account cannot see it".
+    return base.kind === 'no_access' || base.kind === 'sso' ? classifyGhError(text, nwo, await ghAccount(cwd)) : base
+  }
+
   orca.panels.handle('scm.prCurrent', async ({ workspaceId }) => {
     const cwd = await folder(workspaceId)
     const ctx = await prContext(cwd)
@@ -967,7 +983,8 @@ export default function activate(orca: OrcaWorkerApi): void {
       return { supported: true, repo: ctx.nwo, head: ctx.head, pr, canCreate: !pr && ctx.head !== base }
     } catch (e) {
       // Not signed in, no network, no gh: the panel shows the reason quietly, not as a failed action.
-      return { supported: false, repo: ctx.nwo, reason: e instanceof Error ? e.message : String(e), pr: null, canCreate: false }
+      const problem = await problemFor(cwd, e, ctx.nwo)
+      return { supported: false, repo: ctx.nwo, reason: problem.title, problem, pr: null, canCreate: false }
     }
   })
 
@@ -984,7 +1001,13 @@ export default function activate(orca: OrcaWorkerApi): void {
       return (JSON.parse((await runGh(cwd, args)) || '[]') as Record<string, unknown>[]).map(mapPr)
     }
     // GitHub's "Closed" tab holds closed and merged pull requests alike, and so does `gh --state closed`.
-    const found = await query(filter === 'closed' ? 'closed' : 'open')
+    let found
+    try {
+      found = await query(filter === 'closed' ? 'closed' : 'open')
+    } catch (e) {
+      // Not a failed action: the panel shows what is wrong and how to fix it, in place of the list.
+      return { repo: nwo, prs: [], hasMore: false, problem: await problemFor(cwd, e, nwo) }
+    }
     const sorted = found.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
     return { repo: nwo, prs: sorted.slice(0, want), hasMore: sorted.length > want }
   })

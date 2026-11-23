@@ -215,3 +215,45 @@ export function mapTimeline(data: RawPr): ScmPrTimeline {
     headGone: headDeleted || !!pr.isCrossRepository
   }
 }
+
+export type GhProblemKind = 'no_access' | 'not_signed_in' | 'no_gh' | 'sso' | 'rate_limit' | 'offline' | 'other'
+export interface GhProblem {
+  kind: GhProblemKind
+  title: string
+  detail: string
+  /** A command the person can run to fix it, when there is one. */
+  command?: string
+}
+
+/**
+ * Turns what `gh` printed into something a person can act on. The commonest case is a repository the signed-in
+ * account cannot see: GitHub answers "Could not resolve to a Repository" (or 404) for private repos it will not confirm exist.
+ */
+export function classifyGhError(message: string, repo: string, account: string | null = null): GhProblem {
+  const text = message.replace(/^gh failed:\s*/i, '')
+  const who = account ? `You are signed in to gh as ${account}.` : ''
+  if (/GitHub CLI \(gh\) not found/i.test(text)) {
+    return { kind: 'no_gh', title: 'GitHub CLI is not installed', detail: 'Install gh from cli.github.com, then sign in to see pull requests.', command: 'gh auth login' }
+  }
+  if (/not signed in|auth login|not logged|HTTP 401|bad credentials|GH_TOKEN/i.test(text)) {
+    return { kind: 'not_signed_in', title: 'Not signed in to GitHub', detail: 'Sign in with the GitHub CLI to see pull requests for this repository.', command: 'gh auth login' }
+  }
+  if (/saml|single sign-on|sso/i.test(text)) {
+    return { kind: 'sso', title: `${repo} needs SSO authorization`, detail: `Its organization requires SAML SSO. Authorize your gh token for it on GitHub, then retry. ${who}`.trim() }
+  }
+  if (/could not resolve to a repository|HTTP 404|not found/i.test(text)) {
+    return {
+      kind: 'no_access',
+      title: `Can't open ${repo}`,
+      detail: `${account ? `The account you are signed in as (${account}) can't see it` : "The signed-in GitHub account can't see it"}. Switch to an account with access, or check that the repository still exists and was not renamed.`,
+      command: 'gh auth switch'
+    }
+  }
+  if (/rate limit|HTTP 403|abuse/i.test(text)) {
+    return { kind: 'rate_limit', title: 'GitHub is limiting requests', detail: 'Wait a few minutes and retry.' }
+  }
+  if (/error connecting|dial tcp|no such host|enotfound|timed? ?out|network|ECONN/i.test(text)) {
+    return { kind: 'offline', title: "Can't reach GitHub", detail: 'Check your connection, then retry.' }
+  }
+  return { kind: 'other', title: "Couldn't load pull requests", detail: text.slice(0, 200) }
+}

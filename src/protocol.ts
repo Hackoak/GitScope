@@ -53,6 +53,13 @@ declare module 'orca' {
     width: number
   }
 
+  interface ScmPrProblem {
+    kind: 'no_access' | 'not_signed_in' | 'no_gh' | 'sso' | 'rate_limit' | 'offline' | 'other'
+    title: string
+    detail: string
+    command?: string
+  }
+
   interface ScmStash {
     /** Position in `git stash list`; 0 is the newest. */
     index: number
@@ -289,12 +296,13 @@ declare module 'orca' {
     /** Where the current branch stands for pull requests: its open PR, or whether one can be created. */
     'scm.prCurrent': {
       input: { workspaceId: string }
-      output: { supported: boolean; reason?: string; repo?: string; head?: string; pr: ScmPr | null; canCreate: boolean }
+      output: { supported: boolean; reason?: string; problem?: ScmPrProblem; repo?: string; head?: string; pr: ScmPr | null; canCreate: boolean }
     }
     /** Open pull requests: `mine` (created by me), `review` (review requested from me) or `all`. */
     'scm.prList': {
       input: { workspaceId: string; filter: 'mine' | 'review' | 'all' | 'closed'; limit?: number }
-      output: { repo: string; prs: ScmPr[]; hasMore: boolean }
+      /** `problem` replaces the list when GitHub cannot be asked (no access, signed out, offline …). */
+      output: { repo: string; prs: ScmPr[]; hasMore: boolean; problem?: ScmPrProblem }
     }
     /** Files and commits the branch adds over another base, for when the form's base changes. */
     /** Writes a title and description for the branch's changes over `base`, with the AI backend the commit box uses. */
