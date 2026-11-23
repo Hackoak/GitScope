@@ -16,8 +16,17 @@
         "id": "source-control",
         "title": "Source Control",
         "icon": "branch",
-        "entry": "src/panel.tsx",
-        "ui": "components"
+        "entry": "panel/index.html"
+      }
+    ],
+    "customEditors": [
+      {
+        "id": "commit-diff",
+        "title": "Commit Diff",
+        "extensions": [".scmdiff"],
+        "entry": "editor/commit-diff.html",
+        "contentKind": "text",
+        "priority": "default"
       }
     ],
     "events": [{ "on": "workspace.changed" }]
