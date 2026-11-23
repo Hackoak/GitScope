@@ -266,3 +266,156 @@ test('lists commits in git\'s own order, newest first by date, as GitLens does (
     assert.ok(subjects.includes('s1') && subjects.includes('base'))
   })
 })
+
+test('commits signed off, staged-only and with everything staged first, as VS Code\'s Commit submenu does', async () => {
+  await repo(async ({ dir, worker }) => {
+    const w = { workspaceId: 'w1' }
+    writeFileSync(join(dir, 'a.txt'), 'two\n'); writeFileSync(join(dir, 'new.txt'), 'n\n')
+    await assert.rejects(worker.request('scm.commit', { ...w, message: 'x', amend: false, scope: 'staged' }), /no staged changes/)
+    sh(dir, 'add', 'a.txt')
+    await worker.request('scm.commit', { ...w, message: 'only staged', amend: false, scope: 'staged', signoff: true })
+    assert.match(sh(dir, 'log', '-1', '--format=%B'), /Signed-off-by: T <t@x\.io>/)
+    assert.match(sh(dir, 'status', '--porcelain'), /\?\? new\.txt/, 'the unstaged file was left alone')
+    await worker.request('scm.commit', { ...w, message: 'everything', amend: false, scope: 'all' })
+    assert.equal(sh(dir, 'status', '--porcelain').trim(), '', 'Commit All staged the new file too')
+  })
+})
+
+test('rebases onto a branch, force-deletes an unmerged one, and starts a branch from another ref', async () => {
+  await repo(async ({ dir, worker }) => {
+    const w = { workspaceId: 'w1' }
+    sh(dir, 'switch', '-q', '-c', 'topic'); writeFileSync(join(dir, 'b.txt'), 'b\n'); sh(dir, 'add', '.'); sh(dir, 'commit', '-q', '-m', 'topic work')
+    sh(dir, 'switch', '-q', 'main'); writeFileSync(join(dir, 'c.txt'), 'c\n'); sh(dir, 'add', '.'); sh(dir, 'commit', '-q', '-m', 'main work')
+    sh(dir, 'switch', '-q', 'topic')
+    await worker.request('scm.branchAction', { ...w, action: 'rebase', name: 'main' })
+    assert.equal(sh(dir, 'log', '--format=%s', '-2').trim().split('\n').join('|'), 'topic work|main work', 'topic now sits on top of main')
+    await assert.rejects(worker.request('scm.branchAction', { ...w, action: 'rebase', name: 'topic' }), /itself/)
+    sh(dir, 'switch', '-q', 'main')
+    await worker.request('scm.checkout', { ...w, name: 'from-topic', create: true, from: 'topic' })
+    assert.equal(sh(dir, 'rev-parse', 'HEAD').trim(), sh(dir, 'rev-parse', 'topic').trim(), 'the new branch starts at topic')
+    sh(dir, 'switch', '-q', 'main')
+    await assert.rejects(worker.request('scm.branchAction', { ...w, action: 'delete', name: 'topic' }), /not fully merged|not merged/i)
+    await worker.request('scm.branchAction', { ...w, action: 'forceDelete', name: 'topic' })
+    assert.ok(!sh(dir, 'branch', '--list', 'topic').includes('topic'))
+    await assert.rejects(worker.request('scm.checkout', { ...w, name: 'x', create: true, from: '--force' }), /Invalid branch name/)
+  })
+})
+
+test('lists refs, deletes remote branches and tags, pushes tags, and pulls, pushes and fetches with a named remote', async () => {
+  await repo(async ({ root, dir, worker }) => {
+    const w = { workspaceId: 'w1' }
+    const bare = join(root, 'remote.git')
+    sh(root, 'init', '-q', '--bare', '-b', 'main', bare)
+    sh(dir, 'remote', 'add', 'origin', bare); sh(dir, 'push', '-q', '-u', 'origin', 'main')
+    sh(dir, 'switch', '-q', '-c', 'side'); sh(dir, 'push', '-q', 'origin', 'side'); sh(dir, 'switch', '-q', 'main')
+    await worker.request('scm.tagAction', { ...w, action: 'create', name: 'v2', message: 'release two' })
+    assert.match(sh(dir, 'cat-file', '-t', 'v2'), /tag/, 'a message makes an annotated tag')
+    await worker.request('scm.tagAction', { ...w, action: 'push' })
+    assert.match(sh(bare, 'tag', '--list'), /v2/)
+    sh(dir, 'remote', 'set-head', 'origin', 'main')
+    const refs = await worker.request('scm.refs', w)
+    assert.ok(!refs.remoteBranches.includes('origin'), 'origin/HEAD is not offered as a branch')
+    assert.deepEqual(refs.remotes, ['origin']); assert.ok(refs.remoteBranches.includes('origin/side')); assert.deepEqual(refs.tags, ['v2'])
+    await worker.request('scm.tagAction', { ...w, action: 'deleteRemote', name: 'v2' })
+    assert.equal(sh(bare, 'tag', '--list').trim(), '', 'the tag is gone from the remote')
+    await worker.request('scm.branchAction', { ...w, action: 'deleteRemote', name: 'origin/side' })
+    assert.ok(!sh(bare, 'branch', '--list').includes('side'), 'the remote branch is gone')
+    await assert.rejects(worker.request('scm.branchAction', { ...w, action: 'deleteRemote', name: 'side' }), /remote branch/)
+
+    writeFileSync(join(dir, 'p.txt'), 'p\n'); sh(dir, 'add', '.'); sh(dir, 'commit', '-q', '-m', 'to push')
+    await worker.request('scm.sync', { ...w, action: 'push', remote: 'origin' })
+    assert.equal(sh(bare, 'rev-parse', 'main').trim(), sh(dir, 'rev-parse', 'HEAD').trim())
+    // Rewrite history, then a plain push is refused and the lease-guarded force push is not.
+    sh(dir, 'commit', '-q', '--amend', '-m', 'rewritten')
+    await assert.rejects(worker.request('scm.sync', { ...w, action: 'push' }))
+    await worker.request('scm.sync', { ...w, action: 'push', force: true })
+    assert.equal(sh(bare, 'rev-parse', 'main').trim(), sh(dir, 'rev-parse', 'HEAD').trim())
+    await worker.request('scm.sync', { ...w, action: 'pull', rebase: true, remote: 'origin', branch: 'main' })
+    await worker.request('scm.sync', { ...w, action: 'fetch', all: true, prune: true })
+    await worker.request('scm.sync', { ...w, action: 'fetch', remote: 'origin' })
+    for (const remote of ['--upload-pack=x', 'a b', '../x']) await assert.rejects(worker.request('scm.sync', { ...w, action: 'pull', remote }), /Invalid remote name/)
+    await assert.rejects(worker.request('scm.sync', { ...w, action: 'pull', remote: 'origin', branch: '--force' }), /Invalid branch name/)
+  })
+})
+
+test('stashes tracked, untracked or staged changes only, and clears every stash', async () => {
+  await repo(async ({ dir, worker }) => {
+    const w = { workspaceId: 'w1' }
+    writeFileSync(join(dir, 'a.txt'), 'edited\n'); writeFileSync(join(dir, 'u.txt'), 'u\n')
+    await worker.request('scm.stashPush', { ...w, message: 'tracked', mode: 'tracked' })
+    assert.ok(existsSync(join(dir, 'u.txt')), 'tracked mode leaves untracked files')
+    assert.equal(readFileSync(join(dir, 'a.txt'), 'utf8'), 'one\n')
+    sh(dir, 'stash', 'pop', '-q')
+    sh(dir, 'add', 'a.txt')
+    await worker.request('scm.stashPush', { ...w, message: 'staged', mode: 'staged' })
+    assert.ok(existsSync(join(dir, 'u.txt')))
+    assert.equal(readFileSync(join(dir, 'a.txt'), 'utf8'), 'one\n')
+    await worker.request('scm.stashPush', { ...w, message: 'rest', mode: 'untracked' })
+    assert.ok(!existsSync(join(dir, 'u.txt')), 'untracked mode takes new files too')
+    assert.equal(sh(dir, 'stash', 'list').trim().split('\n').length, 2)
+    await worker.request('scm.stashApply', { ...w, index: 0, action: 'clear' })
+    assert.equal(sh(dir, 'stash', 'list').trim(), '')
+  })
+})
+
+test('links the repository on its host, and lists, reveals and refuses to remove worktrees it does not know', async () => {
+  await repo(async ({ root, dir, worker }) => {
+    const w = { workspaceId: 'w1' }
+    assert.deepEqual(await worker.request('scm.remoteLink', { ...w, kind: 'repo' }), { url: null }, 'no remote, no link')
+    sh(dir, 'remote', 'add', 'origin', 'https://github.com/acme/app.git')
+    assert.deepEqual(await worker.request('scm.remoteLink', { ...w, kind: 'repo' }), { url: 'https://github.com/acme/app' })
+    const other = join(root, 'linked')
+    sh(dir, 'worktree', 'add', '-q', '-b', 'linked', other)
+    await assert.rejects(worker.request('scm.worktreeAction', { ...w, path: join(root, 'nowhere'), action: 'remove' }), /not a worktree/)
+    await assert.rejects(worker.request('scm.worktreeAction', { ...w, path: dir, action: 'remove' }), /main worktree/)
+    await assert.rejects(worker.request('scm.worktreeAction', { ...w, path: other, action: 'nuke' as 'remove' }), /Unknown worktree action/)
+    sh(dir, 'worktree', 'lock', other)
+    await worker.request('scm.worktreeAction', { ...w, path: other, action: 'unlock' })
+    assert.ok(!/locked/.test(sh(dir, 'worktree', 'list', '--porcelain')), 'the worktree was unlocked')
+    await assert.rejects(worker.request('scm.worktreeCreate', { ...w, name: '--bad' }), /letters, numbers/)
+    await assert.rejects(worker.request('scm.worktreeCreate', { ...w, name: 'ok', base: '--force' }), /Invalid branch name/)
+  })
+})
+
+test('creates and removes worktrees through the Orca CLI, naming the repository and worktree by path', async () => {
+  await repo(async ({ root, dir, worker }) => {
+    const w = { workspaceId: 'w1' }
+    const log = join(root, 'cli.log'), fake = join(root, 'orca')
+    writeFileSync(fake, `#!/bin/sh\necho "$@" >> "${log}"\n`, { mode: 0o755 })
+    process.env.ORCA_SCM_CLI = fake
+    try {
+      await worker.request('scm.worktreeCreate', { ...w, name: 'feature/x', base: 'main' })
+      const other = join(root, 'linked')
+      sh(dir, 'worktree', 'add', '-q', '-b', 'linked', other)
+      await worker.request('scm.worktreeAction', { ...w, path: other, action: 'remove' })
+      const lines = readFileSync(log, 'utf8').trim().split('\n')
+      assert.match(lines[0]!, new RegExp(`^worktree create --name feature/x --repo path:.*app --base-branch main --activate --json$`))
+      assert.match(lines[1]!, /^worktree rm --worktree path:.*linked --json$/)
+      await assert.rejects(worker.request('scm.worktreeAction', { ...w, path: dir, action: 'remove' }), /main worktree/)
+    } finally {
+      delete process.env.ORCA_SCM_CLI
+    }
+  })
+})
+
+test('opens a stash in the commit viewer through a stub', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'scm-stash-'))
+  const dir = join(root, 'app')
+  try {
+    sh(root, 'init', '-q', '-b', 'main', dir)
+    for (const [k, v] of [['user.email', 't@x.io'], ['user.name', 'T']]) sh(dir, 'config', k, v)
+    writeFileSync(join(dir, 'a.txt'), 'one\n'); sh(dir, 'add', '.'); sh(dir, 'commit', '-q', '-m', 'base')
+    writeFileSync(join(dir, 'a.txt'), 'stashed\n'); sh(dir, 'stash', 'push', '-q', '-m', 'wip')
+    const host = mockHost({ results: { 'workspace.list': { workspaces: [{ id: 'w1', kind: 'worktree', name: 'x', path: dir, branch: 'main', hostId: null }], truncated: false }, 'editor.open': { opened: true } } })
+    const worker = await mountWorker(main, { host })
+    await worker.request('scm.stashOpen', { workspaceId: 'w1', index: 0 })
+    const [open] = host.callsOf('editor.open') as { path: string }[]
+    const stub = JSON.parse(readFileSync(join(dir, '.git', 'orca-scm', open!.path.split('/').pop()!), 'utf8'))
+    assert.equal(stub.hash, sh(dir, 'rev-parse', 'stash@{0}').trim(), 'the stub names the stash commit')
+    await assert.rejects(worker.request('scm.stashOpen', { workspaceId: 'w1', index: 7 }))
+    await assert.rejects(worker.request('scm.stashOpen', { workspaceId: 'w1', index: -1 }))
+    await worker.deactivate()
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
