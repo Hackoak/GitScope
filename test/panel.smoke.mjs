@@ -1001,5 +1001,23 @@ check(called('scm.commit', (i) => i.message === 'hello'), 'commit request')
   if (release) release()
 }
 
+{
+  // A repository the signed-in account cannot see: one clear card in place of the list, never the raw GraphQL text.
+  const real = handlers['scm.prList']
+  if (d.querySelector('#prs .prtabs') === null) await click('[data-act="toggle"][data-key="prs"]')
+  handlers['scm.prList'] = () => ({ repo: 'acme/app', prs: [], hasMore: false, problem: { kind: 'no_access', title: "Can't open acme/app", detail: "The account you are signed in as (ada) can't see it. Switch to an account with access.", command: 'gh auth switch' } })
+  await click('[data-act="reloadPrs"]'); await tick(); await tick()
+  const card = d.querySelector('#prs .prproblem')
+  check(card && card.textContent.includes("Can't open acme/app") && card.textContent.includes('(ada)'), 'the pull request section explains the access problem')
+  check(!d.querySelector('#prs .prtabs') && !d.querySelector('#prs .prempty') && !text().includes('GraphQL'), 'no filter tabs, no raw error')
+  const before = calls.filter(([n]) => n === 'scm.prList').length
+  await click('#prs .ppbtn[data-act="reloadPrs"]'); await tick()
+  check(calls.filter(([n]) => n === 'scm.prList').length > before, 'Retry asks again')
+  await click('#prs [data-act="copyCmd"]')
+  check(called('scm.copy', (i) => i.text === 'gh auth switch') || text().includes('Command copied'), 'the fix command can be copied')
+  handlers['scm.prList'] = real
+  await click('[data-act="reloadPrs"]'); await tick(); await tick()
+  check(!d.querySelector('#prs .prproblem') && !!d.querySelector('#prs .prtabs'), 'once access works the list and tabs return')
+}
 console.log(errors.length ? errors.join('\n') : `panel smoke OK (${calls.length} requests)`)
 process.exit(errors.length ? 1 : 0)

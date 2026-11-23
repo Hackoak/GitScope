@@ -5,7 +5,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
-import { checksState, defaultBody, defaultTitle, githubRepo, mapPr, mapPrDetail, mapTimeline, splitDiffByFile } from './github'
+import { checksState, classifyGhError, defaultBody, defaultTitle, githubRepo, mapPr, mapPrDetail, mapTimeline, splitDiffByFile } from './github'
 import * as main from './worker'
 
 const sh = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
@@ -63,6 +63,7 @@ function fakeGh(dir: string) {
   writeFileSync(file, `#!/bin/sh
 printf '%s\\n' "$*" >> "$0.log"
 for a in "$@"; do case "$a" in --head=*) HEAD=1;; --author) MINE=1;; --search) REVIEW=1;; closed) CLOSED=1;; merged) MERGED=1;; esac; done
+if [ -f "$0.fail" ] && [ "$1 $2" != "api user" ]; then cat "$0.fail" >&2; exit 1; fi
 case "$1 $2" in
   "pr list") if [ -n "$CLOSED" ]; then cat "$0.out.closed"; elif [ -n "$MERGED" ]; then cat "$0.out.merged"; elif [ -n "$HEAD" ]; then cat "$0.out.list-head" 2>/dev/null || echo '[]'; elif [ -n "$MINE" ]; then cat "$0.out.mine"; elif [ -n "$REVIEW" ]; then cat "$0.out.review"; else cat "$0.out.all"; fi ;;
   "pr create") cat > "$0.create.stdin"; cat "$0.out.create" ;;
@@ -74,6 +75,7 @@ case "$1 $2" in
   "pr merge"|"pr close"|"pr reopen"|"pr ready"|"pr update-branch") ;;
   "api -X") ;;
   "label list") cat "$0.out.labels" ;;
+  "api user") cat "$0.out.user" 2>/dev/null || { echo "gh: HTTP 401" >&2; exit 1; } ;;
   "api repos/acme/app/assignees?per_page=100") echo '["ada","bob"]' ;;
   "api repos/acme/app/milestones?state=open&per_page=50") echo '["v2"]' ;;
   *) echo "unexpected: $*" >&2; exit 2 ;;
@@ -144,7 +146,7 @@ test('says whether the branch has a pull request, can get one, or the repo canno
     writeFileSync(gh.file, '#!/bin/sh\necho "To get started with GitHub CLI, please run:  gh auth login" >&2\nexit 4\n')
     const out = await worker.request('scm.prCurrent', w)
     assert.deepEqual([out.supported, out.canCreate], [false, false])
-    assert.match(out.reason ?? '', /not signed in/)
+    assert.match(out.reason ?? '', /not signed in/i)
 
     sh(dir, 'remote', 'set-url', 'origin', 'git@gitlab.com:acme/app.git')
     assert.deepEqual(await worker.request('scm.prCurrent', w), { supported: false, reason: 'Pull requests need a GitHub remote.', pr: null, canCreate: false })
@@ -591,5 +593,44 @@ test('opens a changed file\'s diff in the plugin\'s own viewer through a stub, a
     assert.equal(JSON.parse(readFileSync(join(dir, opened[1].path), 'utf8')).staged, true)
     assert.notEqual(opened[0].path, opened[1].path, 'staged and unstaged diffs of one file are separate tabs')
     for (const path of ['--output=/tmp/x', '../outside', '/etc/passwd']) await assert.rejects(worker.request('scm.diffOpen', { ...w, path, staged: false }))
+  })
+})
+
+test('explains why gh failed, in words that say what to do', () => {
+  const raw = "gh failed: GraphQL: Could not resolve to a Repository with the name 'Hackoak/finserv_backend'. (repository)"
+  const missing = classifyGhError(raw, 'Hackoak/finserv_backend', 'ada')
+  assert.equal(missing.kind, 'no_access')
+  assert.match(missing.title, /Can't open Hackoak\/finserv_backend/)
+  assert.match(missing.detail, /\(ada\) can't see it/)
+  assert.equal(missing.command, 'gh auth switch')
+  assert.ok(!/GraphQL|\(repository\)/.test(missing.detail), 'the raw API text is not shown')
+  assert.match(classifyGhError('gh failed: HTTP 404: Not Found', 'a/b').detail, /signed-in GitHub account can't see it/, 'without a known account it still reads well')
+  assert.equal(classifyGhError('GitHub CLI is not signed in. Run `gh auth login`', 'a/b').kind, 'not_signed_in')
+  assert.equal(classifyGhError('GitHub CLI (gh) not found. Install it', 'a/b').kind, 'no_gh')
+  assert.equal(classifyGhError('gh failed: Resource protected by organization SAML enforcement', 'a/b').kind, 'sso')
+  assert.equal(classifyGhError('gh failed: HTTP 403: API rate limit exceeded', 'a/b').kind, 'rate_limit')
+  assert.equal(classifyGhError('gh failed: error connecting to api.github.com', 'a/b').kind, 'offline')
+  const other = classifyGhError('gh failed: something odd', 'a/b')
+  assert.deepEqual([other.kind, other.detail], ['other', 'something odd'])
+})
+
+test('a repository the signed-in account cannot see comes back as a problem, not a failed request', async () => {
+  await scenario(async ({ gh, worker }) => {
+    const w = { workspaceId: 'w1' }
+    writeFileSync(`${gh.file}.fail`, "GraphQL: Could not resolve to a Repository with the name 'acme/app'. (repository)\n")
+    gh.out('user', 'ada\n')
+    const list = await worker.request('scm.prList', { ...w, filter: 'all' })
+    assert.deepEqual([list.prs.length, list.hasMore, list.problem?.kind], [0, false, 'no_access'])
+    assert.match(list.problem!.detail, /\(ada\)/, 'names the account gh is using')
+    const current = await worker.request('scm.prCurrent', { ...w })
+    assert.deepEqual([current.supported, current.problem?.kind, current.reason], [false, 'no_access', "Can't open acme/app"])
+    // Signed out entirely: the account lookup fails too, and the answer is "sign in".
+    rmSync(`${gh.file}.out.user`)
+    writeFileSync(`${gh.file}.fail`, 'To get started with GitHub CLI, please run:  gh auth login\n')
+    assert.equal((await worker.request('scm.prList', { ...w, filter: 'all' })).problem?.kind, 'not_signed_in')
+    // And once access is back, the list returns with no problem.
+    rmSync(`${gh.file}.fail`); gh.out('all', JSON.stringify([RAW(1)]))
+    const ok = await worker.request('scm.prList', { ...w, filter: 'all' })
+    assert.deepEqual([ok.prs.length, ok.problem], [1, undefined])
   })
 })
