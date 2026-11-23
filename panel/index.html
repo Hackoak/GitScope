@@ -899,7 +899,7 @@ function worktreesHTML() {
       `<span class="ficon">${icon('branch')}</span><span class="wtname">${esc(label)}</span><span class="wtdir">${esc(w.name)}</span>` +
       (w.locked ? '<span class="wtag">locked</span>' : '') +
       (w.changes ? `<span class="pill" title="${w.changes} uncommitted change${w.changes === 1 ? '' : 's'}">${w.changes}</span>` : '') + (w.isCurrent ? `<span class="wtcheck">${icon('check')}</span>` : '') +
-      btn('more', 'More', 'wtMenu', `data-ws="${esc(w.workspaceId || '')}" data-current="${w.isCurrent ? 1 : 0}"`) + '</div>'
+      btn('more', 'More', 'wtMenu', `data-ws="${esc(w.workspaceId || '')}" data-current="${w.isCurrent ? 1 : 0}" data-path="${esc(w.path)}" data-name="${esc(w.branch || w.name)}" data-locked="${w.locked ? 1 : ''}" data-main="${w.isMain ? 1 : ''}"`) + '</div>'
   }).join('')
 }
 
@@ -1679,11 +1679,11 @@ async function openRemote(input) {
   } catch (e) { fail(e) }
 }
 
-function promptMenu(anchor, placeholder, submitLabel, onSubmit) {
+function promptMenu(anchor, placeholder, submitLabel, onSubmit, allowEmpty) {
   openMenu(anchor, `<input id="mi" placeholder="${esc(placeholder)}" />${mi(esc(submitLabel), 'submit')}`, (m) => {
     const input = m.querySelector('input')
     input.focus()
-    const go = () => { const v = input.value.trim(); if (v) { closeMenu(); onSubmit(v) } }
+    const go = () => { const v = input.value.trim(); if (v || allowEmpty) { closeMenu(); onSubmit(v) } }
     input.addEventListener('keydown', (e) => { if (e.key === 'Enter') go(); if (e.key === 'Escape') closeMenu() })
     m.querySelector('[data-menu="submit"]').addEventListener('click', go)
   })
@@ -1715,35 +1715,59 @@ function drawRepoMenu(key) {
   const s = state.status
   const dirty = s.staged.length + s.changes.length === 0
   const others = state.worktrees.filter((w) => !w.isCurrent)
+  const op = s.operation, busy = state.busy
+  const nothingStaged = !s.staged.length, nothingAny = s.staged.length + s.changes.length === 0
+  // Each commit variant says what it stages (`scope`), whether it amends and whether it signs off.
+  const cx = (label, scope, amend, signoff) => {
+    const off = !!op && !amend ? true : busy || (!amend && commitDisabled(s)) || (scope === 'staged' && nothingStaged && !amend) || (scope === 'all' && nothingAny && !amend)
+    return mi(label, 'commitX', `data-scope="${scope}" data-amend="${amend ? 1 : ''}" data-signoff="${signoff ? 1 : ''}"`, off)
+  }
   const SUB = {
-    Commit: mi('Commit', 'commit', '', commitDisabled(s)) + mi('Commit (Amend)', 'commitAmend', '', state.busy || !!s.operation) + mi('Commit &amp; Push', 'commitPush', '', commitDisabled(s)) +
-      mi('Commit &amp; Sync', 'commitSync', '', commitDisabled(s)) + '<div class="msep"></div>' + mi('Undo Last Commit', 'undoLast', '', !(state.history && state.history.items && state.history.items.length)),
+    Commit: cx('Commit', '', false, false) + cx('Commit Staged', 'staged', false, false) + cx('Commit All', 'all', false, false) +
+      mi('Undo Last Commit', 'undoLast', '', !(state.history && state.history.items && state.history.items.length)) +
+      mi('Abort Rebase', 'abortRebase', '', op !== 'rebase') + '<div class="msep"></div>' +
+      cx('Commit (Amend)', '', true, false) + cx('Commit Staged (Amend)', 'staged', true, false) + cx('Commit All (Amend)', 'all', true, false) + '<div class="msep"></div>' +
+      cx('Commit (Signed Off)', '', false, true) + cx('Commit Staged (Signed Off)', 'staged', false, true) + cx('Commit All (Signed Off)', 'all', false, true),
     Changes: mi('Stage All Changes', 'mStageAll', '', !s.changes.length) + mi('Unstage All Changes', 'mUnstageAll', '', !s.staged.length) + mi('Discard All Changes…', 'mDiscardAll', '', !s.changes.length),
-    'Pull, Push': mi('Sync', 'syncAll') + mi('Pull', 'pull') + mi('Push', 'push') + mi('Fetch', 'fetch'),
-    Branch: mi('Create Branch…', 'newBranch') + mi('Checkout to…', 'checkoutTo') + '<div class="msep"></div>' + mi('Merge Branch…', 'mergeBranch') + mi('Rename Branch…', 'renameBranch') + mi('Delete Branch…', 'deleteBranch'),
-    Remote: mi('Fetch', 'fetch') + mi('Fetch All (Prune)', 'prune') + '<div class="msep"></div>' + mi('Add Remote…', 'addRemote') + mi('Remove Remote…', 'removeRemote'),
-    Stash: mi('Stash', 'stash', '', dirty) + mi('Stash with Message…', 'stashMsg', '', dirty) + '<div class="msep"></div>' +
-      mi('Apply Latest Stash', 'stashApplyLatest', '', !state.stashes.length) + mi('Pop Latest Stash', 'stashPopLatest', '', !state.stashes.length) + mi('Drop Latest Stash', 'stashDropLatest', '', !state.stashes.length),
-    Tags: mi('Create Tag…', 'createTag') + mi('Delete Tag…', 'deleteTag'),
-    Worktrees: others.length
-      ? others.map((w) => mi(esc(w.branch || w.name), 'openWt', `data-ws="${esc(w.workspaceId || '')}"`, !w.workspaceId)).join('')
-      : '<div class="quiet">No other worktrees</div>'
+    'Pull, Push': mi('Sync', 'syncAll') + mi('Sync (Rebase)', 'syncRebase', '', !!op) + '<div class="msep"></div>' +
+      mi('Pull', 'pull') + mi('Pull (Rebase)', 'pullRebase') + mi('Pull from…', 'pullFrom') + '<div class="msep"></div>' +
+      mi('Push', 'push') + mi('Push (Force)…', 'pushForce') + mi('Push to…', 'pushTo') + mi('Push to… (Force)', 'pushTo', 'data-force="1"') + '<div class="msep"></div>' +
+      mi('Fetch', 'fetch') + mi('Fetch (Prune)', 'fetchPrune') + mi('Fetch From All Remotes', 'fetchAll'),
+    Branch: mi('Merge Branch…', 'mergeBranch') + mi('Rebase Branch…', 'rebaseBranch') + '<div class="msep"></div>' +
+      mi('Create Branch…', 'newBranch') + mi('Create Branch From…', 'branchFrom') + '<div class="msep"></div>' +
+      mi('Rename Branch…', 'renameBranch') + mi('Delete Branch…', 'deleteBranch') + mi('Delete Branch (Force)…', 'deleteBranch', 'data-force="1"') + mi('Delete Remote Branch…', 'deleteRemoteBranch') + '<div class="msep"></div>' +
+      mi('Publish Branch', 'push', '', !!s.upstream, s.upstream ? 'Published' : ''),
+    Remote: mi('Add Remote…', 'addRemote') + mi('Remove Remote…', 'removeRemote'),
+    Stash: mi('Stash…', 'stashX', 'data-mode="tracked"', dirty) + mi('Stash (Include Untracked)…', 'stashX', 'data-mode="untracked"', dirty) + mi('Stash Staged…', 'stashX', 'data-mode="staged"', !s.staged.length) + '<div class="msep"></div>' +
+      mi('Apply Latest Stash', 'stashApplyLatest', '', !state.stashes.length) + mi('Apply Stash…', 'stashPick', 'data-do="apply"', !state.stashes.length) + '<div class="msep"></div>' +
+      mi('Pop Latest Stash', 'stashPopLatest', '', !state.stashes.length) + mi('Pop Stash…', 'stashPick', 'data-do="pop"', !state.stashes.length) + '<div class="msep"></div>' +
+      mi('Drop Stash…', 'stashPick', 'data-do="drop"', !state.stashes.length) + mi('Drop All Stashes…', 'stashDropAll', '', !state.stashes.length) + '<div class="msep"></div>' +
+      mi('View Stash…', 'stashPick', 'data-do="view"', !state.stashes.length),
+    Tags: mi('Create Tag…', 'createTag') + mi('Delete Tag…', 'deleteTag') + mi('Delete Remote Tag…', 'deleteRemoteTag') + '<div class="msep"></div>' + mi('Push Tags', 'pushTags'),
+    Worktrees: mi('Create Worktree…', 'createWorktree') +
+      (others.length ? '<div class="msep"></div>' + others.map((w) => mi(esc(w.branch || w.name), 'openWt', `data-ws="${esc(w.workspaceId || '')}"`, !w.workspaceId, 'Open')).join('') : '') +
+      (others.some((w) => !w.isMain) ? '<div class="msep"></div>' + mi('Delete Worktree…', 'deleteWorktree') : '')
   }
   const html = key
     ? `<button class="mi" data-menu="sub" data-sub="">${icon('chevR', 'flip')}<b>${esc(key)}</b></button><div class="msep"></div>${SUB[key]}`
     : mi('Pull', 'pull', '', false, '', 'down') + mi('Push', 'push', '', false, '', 'up') + mi('Clone…', 'cloneRepo', '', false, '', 'copy') + mi('Checkout to…', 'checkoutTo', '', false, '', 'branch') + mi('Fetch', 'fetch', '', false, '', 'refresh') + '<div class="msep"></div>' +
-      ['Commit', 'Changes', 'Pull, Push', 'Branch', 'Remote', 'Stash', 'Tags', 'Worktrees'].map((k) => sub(k, k)).join('') + '<div class="msep"></div>' + mi('Show Git Output', 'gitOutput', '', false, '', 'file') + mi('Refresh', 'reload', '', false, '', 'refresh')
+      ['Commit', 'Changes', 'Pull, Push', 'Branch', 'Remote', 'Stash', 'Tags', 'Worktrees'].map((k) => sub(k, k)).join('') + '<div class="msep"></div>' +
+      mi('Open Repository on Remote', 'openRepoRemote', '', false, '', 'open') + mi('Reveal in File Explorer', 'revealRepo', '', false, '', 'file') + '<div class="msep"></div>' +
+      mi('Show Git Output', 'gitOutput', '', false, '', 'file') + mi('Refresh', 'reload', '', false, '', 'refresh')
   openMenu(repoMenuAnchor || document.body, html)
 }
 
 /** A short list of branches (the checked-out one left out) to act on. */
 function pickBranch(anchor, placeholder, onPick) {
-  const names = state.branches.filter((b) => !b.current).map((b) => b.name)
+  pickList(anchor, placeholder, state.branches.filter((b) => !b.current).map((b) => b.name), onPick, 'No other branches')
+}
+/** A filterable list of names; the chosen one goes to `onPick`. */
+function pickList(anchor, placeholder, names, onPick, empty) {
   openMenu(anchor, `<input placeholder="${esc(placeholder)}" /><div id="bl"></div>`, (m) => {
     const input = m.querySelector('input'), list = m.querySelector('#bl')
     const draw = () => {
       const f = input.value.toLowerCase()
-      list.innerHTML = names.filter((n) => n.toLowerCase().includes(f)).map((n) => `<button class="mi" data-menu="pickedBranch" data-name="${esc(n)}">${esc(n)}</button>`).join('') || '<div class="quiet">No other branches</div>'
+      list.innerHTML = names.filter((n) => n.toLowerCase().includes(f)).map((n) => `<button class="mi" data-menu="pickedBranch" data-name="${esc(n)}">${esc(n)}</button>`).join('') || `<div class="quiet">${esc(empty || 'Nothing to pick')}</div>`
     }
     draw(); input.focus(); input.addEventListener('input', draw)
     pickedBranchHandler = onPick
@@ -1789,7 +1813,7 @@ function msgValue() { return $('msg').value.trim() }
 function saveMessage() { if (state.ws) orca.storage.set(WS_KEY + state.ws.workspaceId, $('msg').value).catch(() => {}) }
 function autoGrow(ta) { ta.style.height = 'auto'; ta.style.height = Math.max(54, Math.min(ta.scrollHeight, 160)) + 'px' }
 
-async function doCommit(amend, then) {
+async function doCommit(amend, then, opts = {}) {
   const message = msgValue()
   // With a GitHub repo and a signed-in gh, the pull request is made in the panel's own form; otherwise the
   // host's "new pull request" page is opened in the browser, as before.
@@ -1806,10 +1830,10 @@ async function doCommit(amend, then) {
   }
   // Smart commit: nothing staged means everything is committed, as in VS Code.
   const st = state.status
-  if (!st.operation && !(amend === undefined ? state.amend : amend) && st.staged.length === 0 && st.changes.length) {
+  if (!opts.scope && !st.operation && !(amend === undefined ? state.amend : amend) && st.staged.length === 0 && st.changes.length) {
     try { applyStatus(await req('scm.stage', { paths: st.changes.map((e) => e.path) })) } catch (e) { fail(e); return }
   }
-  await mutate('scm.commit', { message, amend: amend === undefined ? state.amend : amend }, async () => {
+  await mutate('scm.commit', { message, amend: amend === undefined ? state.amend : amend, ...(opts.signoff ? { signoff: true } : {}), ...(opts.scope ? { scope: opts.scope } : {}) }, async () => {
     $('msg').value = ''; autoGrow($('msg')); state.amend = false; saveMessage()
     if (then === 'pr') {
       // Publish the branch first so the pull request page has something to compare, then open that page.
@@ -1919,11 +1943,19 @@ const actions = {
   // The "…" on a worktree row: the current one gets the full repository menu; another one gets the actions that make sense there.
   wtMenu(el) {
     if (el.dataset.current === '1') { repoMenuAnchor = el; menuNav = drawRepoMenu; drawRepoMenu(''); return }
-    const ws = el.dataset.ws, a = `data-ws="${esc(ws)}"`
-    openMenu(el, mi('Open', 'openWt', a, !ws, '', 'open') + '<div class="msep"></div>' +
+    const ws = el.dataset.ws, a = `data-ws="${esc(ws)}"`, p = `data-path="${esc(el.dataset.path || '')}"`
+    openMenu(el, mi('Open', 'openWt', a, !ws, ws ? '' : 'Not open in Orca', 'open') + '<div class="msep"></div>' +
+      mi('Reveal in File Explorer', 'wtAct', `${p} data-do="reveal"`, false, '', 'file') + mi('Copy Path', 'wtAct', `${p} data-do="copyPath"`, false, '', 'copy') + '<div class="msep"></div>' +
       mi('Pull', 'wtDo', `${a} data-do="pull"`, !ws, '', 'down') + mi('Push', 'wtDo', `${a} data-do="push"`, !ws, '', 'up') +
       mi('Sync', 'wtDo', `${a} data-do="sync"`, !ws, '', 'refresh') + mi('Fetch', 'wtDo', `${a} data-do="fetch"`, !ws, '', 'refresh') +
-      (ws ? '' : '<div class="quiet" style="padding:4px 10px">Not open in Orca</div>'))
+      (el.dataset.locked ? '<div class="msep"></div>' + mi('Unlock Worktree', 'wtAct', `${p} data-do="unlock"`) : '') +
+      (el.dataset.main ? '' : '<div class="msep"></div>' + mi('Delete Worktree…', 'wtRemove', `${p} data-name="${esc(el.dataset.name || '')}"`, false, '', 'discard')))
+  },
+  // Removing a worktree deletes its folder, so it is asked for once; the branch itself is kept.
+  wtRemoveAsk(el, anchor) {
+    const { path, name } = el.dataset
+    confirmMenu(anchor, `Delete the worktree ${name}? Its folder is removed from disk; the branch is kept. Uncommitted changes block it.`, 'Delete worktree', () =>
+      run(async () => { await req('scm.worktreeAction', { path, action: 'remove' }); state.wtAt = 0; await loadExtras(); toast('Worktree deleted') }), true)
   },
   stashAll(el) { promptMenu(el, 'Stash message (optional)', 'Stash', (message) => mutate('scm.stashPush', { message })) },
   // Opens changed files' diffs in the editor area, as VS Code's "Open All Changes" does.
@@ -2223,7 +2255,6 @@ const menuActions = {
   pull() { actions.pull() }, push() { actions.push() }, fetch() { actions.fetch() }, reload() { refresh() },
   syncAll() { mutate('scm.sync', { action: 'sync' }) },
   stash() { mutate('scm.stashPush', { message: '' }) },
-  stashMsg() { promptMenu($('repos').querySelector('.repo-row') || document.body, 'Stash message', 'Stash', (message) => mutate('scm.stashPush', { message })) },
   commit() { doCommit() },
   commitAmend() { doCommit(true) },
   commitPush() { doCommit(undefined, 'push') },
@@ -2233,8 +2264,46 @@ const menuActions = {
   mStageAll() { actions.stageAll() }, mUnstageAll() { actions.unstageAll() },
   mDiscardAll() { toast('Press Discard All Changes on the Changes group to confirm'); actions.discardAll() },
   checkoutTo() { branchMenu(repoMenuAnchor || document.body) },
+  commitX(el) { doCommit(el.dataset.amend ? true : undefined, undefined, { scope: el.dataset.scope || undefined, signoff: !!el.dataset.signoff }) },
+  abortRebase() { confirmMenu(repoMenuAnchor || document.body, 'Abort the rebase? Commits already replayed are discarded and the branch returns to how it was.', 'Abort rebase', () => mutate('scm.abort', {}), true) },
+  syncRebase() { mutate('scm.sync', { action: 'sync', rebase: true }) },
+  pullRebase() { mutate('scm.sync', { action: 'pull', rebase: true }) },
+  async pullFrom() {
+    const anchor = repoMenuAnchor || document.body
+    let refs; try { refs = await req('scm.refs') } catch (e) { fail(e); return }
+    pickList(anchor, 'Pull from which remote?', refs.remotes, (remote) => {
+      const names = refs.remoteBranches.filter((n) => n.startsWith(remote + '/')).map((n) => n.slice(remote.length + 1))
+      pickList(anchor, `Pull which branch of ${remote}?`, names, (branch) => mutate('scm.sync', { action: 'pull', remote, branch }), 'No branches fetched from this remote yet')
+    }, 'This repository has no remotes')
+  },
+  pushForce() { confirmMenu(repoMenuAnchor || document.body, 'Force push the current branch? The remote branch is overwritten, unless someone else pushed since your last fetch.', 'Force push', () => mutate('scm.sync', { action: 'push', force: true }), true) },
+  async pushTo(el) {
+    const force = !!el.dataset.force, anchor = repoMenuAnchor || document.body
+    let refs; try { refs = await req('scm.refs') } catch (e) { fail(e); return }
+    pickList(anchor, force ? 'Force push to which remote?' : 'Push to which remote?', refs.remotes, (remote) => mutate('scm.sync', { action: 'push', remote, ...(force ? { force: true } : {}) }), 'This repository has no remotes')
+  },
+  fetchPrune() { mutate('scm.sync', { action: 'fetch', prune: true }) },
+  fetchAll() { mutate('scm.sync', { action: 'fetch', all: true, prune: true }) },
   mergeBranch() { pickBranch(repoMenuAnchor || document.body, 'Merge which branch into the current one?', (name) => mutate('scm.branchAction', { action: 'merge', name })) },
-  deleteBranch() { pickBranch(repoMenuAnchor || document.body, 'Delete which branch?', (name) => mutate('scm.branchAction', { action: 'delete', name })) },
+  rebaseBranch() { pickBranch(repoMenuAnchor || document.body, 'Rebase the current branch onto which branch?', (name) => confirmMenu(repoMenuAnchor || document.body, `Rebase the current branch onto ${name}? Its commits are replayed on top.`, 'Rebase', () => mutate('scm.branchAction', { action: 'rebase', name }))) },
+  deleteBranch(el) {
+    const force = !!(el && el.dataset && el.dataset.force)
+    pickBranch(repoMenuAnchor || document.body, force ? 'Force delete which branch?' : 'Delete which branch?', (name) =>
+      force ? confirmMenu(repoMenuAnchor || document.body, `Delete ${name} even if it has commits that are not merged?`, 'Delete', () => mutate('scm.branchAction', { action: 'forceDelete', name }), true) : mutate('scm.branchAction', { action: 'delete', name }))
+  },
+  async deleteRemoteBranch() {
+    const anchor = repoMenuAnchor || document.body
+    let refs; try { refs = await req('scm.refs') } catch (e) { fail(e); return }
+    pickList(anchor, 'Delete which remote branch?', refs.remoteBranches, (name) =>
+      confirmMenu(anchor, `Delete ${name} on the remote? This cannot be undone from here.`, 'Delete', () => mutate('scm.branchAction', { action: 'deleteRemote', name }), true), 'No remote branches')
+  },
+  async branchFrom() {
+    const anchor = repoMenuAnchor || document.body
+    let refs; try { refs = await req('scm.refs') } catch (e) { fail(e); return }
+    const names = [...state.branches.map((b) => b.name), ...refs.remoteBranches, ...refs.tags]
+    pickList(anchor, 'Create the branch from which branch or tag?', names, (from) =>
+      promptMenu(anchor, `New branch name (from ${from})`, 'Create branch and switch', (name) => mutate('scm.checkout', { name, create: true, from })), 'Nothing to branch from')
+  },
   renameBranch() { promptMenu(repoMenuAnchor || document.body, 'New name for this branch', 'Rename', (newName) => mutate('scm.branchAction', { action: 'rename', newName })) },
   pickedBranch(el) { if (pickedBranchHandler) pickedBranchHandler(el.dataset.name) },
   prune() { mutate('scm.remoteAction', { action: 'prune' }) },
@@ -2244,12 +2313,63 @@ const menuActions = {
       mutate('scm.remoteAction', { action: 'add', name, url })
     })
   },
-  removeRemote() { promptMenu(repoMenuAnchor || document.body, 'Remote name', 'Remove remote', (name) => mutate('scm.remoteAction', { action: 'remove', name })) },
+  async removeRemote() {
+    const anchor = repoMenuAnchor || document.body
+    let refs; try { refs = await req('scm.refs') } catch (e) { fail(e); return }
+    pickList(anchor, 'Remove which remote?', refs.remotes, (name) => confirmMenu(anchor, `Remove the remote ${name}? Its branches are forgotten here; nothing is deleted on the server.`, 'Remove', () => mutate('scm.remoteAction', { action: 'remove', name }), true), 'This repository has no remotes')
+  },
+  // The stash prompts take an optional message, as VS Code's input box does.
+  stashX(el) {
+    const mode = el.dataset.mode
+    promptMenu(repoMenuAnchor || document.body, 'Stash message (optional)', mode === 'staged' ? 'Stash staged changes' : mode === 'untracked' ? 'Stash, untracked files included' : 'Stash', (message) => mutate('scm.stashPush', { message, mode }), true)
+  },
   stashApplyLatest() { mutate('scm.stashApply', { index: 0, action: 'apply' }) },
   stashPopLatest() { mutate('scm.stashApply', { index: 0, action: 'pop' }) },
   stashDropLatest() { mutate('scm.stashApply', { index: 0, action: 'drop' }) },
-  createTag() { promptMenu(repoMenuAnchor || document.body, 'Tag name', 'Create tag', (name) => mutate('scm.tagAction', { action: 'create', name })) },
-  deleteTag() { promptMenu(repoMenuAnchor || document.body, 'Tag to delete', 'Delete tag', (name) => mutate('scm.tagAction', { action: 'delete', name })) },
+  stashPick(el) {
+    const what = el.dataset.do, anchor = repoMenuAnchor || document.body
+    const label = (st) => `stash@{${st.index}}: ${st.message}`
+    const byLabel = new Map(state.stashes.map((st) => [label(st), st.index]))
+    pickList(anchor, { apply: 'Apply which stash?', pop: 'Pop which stash?', drop: 'Drop which stash?', view: 'View which stash?' }[what], [...byLabel.keys()], (name) => {
+      const index = byLabel.get(name)
+      if (what === 'view') run(() => req('scm.stashOpen', { index }))
+      else if (what === 'drop') confirmMenu(anchor, `Drop ${name}? It cannot be recovered.`, 'Drop', () => mutate('scm.stashApply', { index, action: 'drop' }), true)
+      else mutate('scm.stashApply', { index, action: what })
+    }, 'No stashes')
+  },
+  stashDropAll() { confirmMenu(repoMenuAnchor || document.body, `Drop all ${state.stashes.length} stashes? They cannot be recovered.`, 'Drop all', () => mutate('scm.stashApply', { index: 0, action: 'clear' }), true) },
+  createTag() {
+    const anchor = repoMenuAnchor || document.body
+    promptMenu(anchor, 'Tag name', 'Next', (name) =>
+      promptMenu(anchor, 'Message (optional: a message makes an annotated tag)', 'Create tag', (message) => mutate('scm.tagAction', { action: 'create', name, ...(message ? { message } : {}) }), true))
+  },
+  async deleteTag() {
+    const anchor = repoMenuAnchor || document.body
+    let refs; try { refs = await req('scm.refs') } catch (e) { fail(e); return }
+    pickList(anchor, 'Delete which tag?', refs.tags, (name) => mutate('scm.tagAction', { action: 'delete', name }), 'No tags')
+  },
+  async deleteRemoteTag() {
+    const anchor = repoMenuAnchor || document.body
+    let refs; try { refs = await req('scm.refs') } catch (e) { fail(e); return }
+    pickList(anchor, 'Delete which tag on the remote?', refs.tags, (name) =>
+      confirmMenu(anchor, `Delete the tag ${name} on the remote? Everyone loses it on their next fetch with prune.`, 'Delete', () => mutate('scm.tagAction', { action: 'deleteRemote', name }), true), 'No tags')
+  },
+  pushTags() { confirmMenu(repoMenuAnchor || document.body, 'Push every local tag to the remote?', 'Push tags', () => mutate('scm.tagAction', { action: 'push' })) },
+  createWorktree() {
+    promptMenu(repoMenuAnchor || document.body, 'Worktree name (also its branch)', 'Create worktree', (name) =>
+      run(async () => { await req('scm.worktreeCreate', { name }); state.wtAt = 0; await loadExtras(); toast('Worktree created') }))
+  },
+  deleteWorktree() {
+    const anchor = repoMenuAnchor || document.body
+    const list = state.worktrees.filter((w) => !w.isCurrent && !w.isMain)
+    const byLabel = new Map(list.map((w) => [w.branch || w.name, w]))
+    pickList(anchor, 'Delete which worktree?', [...byLabel.keys()], (name) => actions.wtRemoveAsk({ dataset: { path: byLabel.get(name).path, name } }, anchor), 'No other worktrees')
+  },
+  async openRepoRemote() { await openRemote({ kind: 'repo' }) },
+  revealRepo() { const w = state.worktrees.find((x) => x.isCurrent); if (w) run(() => req('scm.worktreeAction', { path: w.path, action: 'reveal' })) },
+  // Per-worktree actions from a worktree row's "…" menu.
+  wtAct(el) { run(async () => { await req('scm.worktreeAction', { path: el.dataset.path, action: el.dataset.do }); if (el.dataset.do === 'copyPath') toast('Path copied'); if (el.dataset.do === 'unlock') { state.wtAt = 0; await loadExtras() } }) },
+  wtRemove(el) { actions.wtRemoveAsk(el, el) },
   openWt(el) { if (el.dataset.ws) { state.wtAt = 0; run(() => req('scm.worktreeOpen', { target: el.dataset.ws })) } },
   cloneRepo() {
     promptMenu(repoMenuAnchor || document.body, 'https://github.com/owner/repo.git', 'Clone next to this repository', (url) =>

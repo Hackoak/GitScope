@@ -181,6 +181,11 @@ export function remoteFileUrl(remote: string, hash: string, path: string): strin
   return repo.kind === 'github' ? `${repo.base}/blob/${hash}/${p}` : `${repo.base}/-/blob/${hash}/${p}`
 }
 
+/** The repository's home page on the host. */
+export function remoteRepoUrl(remote: string): string | null {
+  return webRepo(remote)?.base ?? null
+}
+
 /** A branch's page on the host. */
 export function remoteBranchUrl(remote: string, branch: string): string | null {
   const repo = webRepo(remote)

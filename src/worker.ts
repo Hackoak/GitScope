@@ -15,7 +15,7 @@ import { avatarUrl, fetchAvatar } from './avatars'
 import { defaultBody, defaultTitle, githubRepo, mapPr, mapPrDetail, mapTimeline, splitDiffByFile, TIMELINE_QUERY } from './github'
 import { claudeArgs, cleanMessage } from './commitMessage'
 import { buildPrMessage, parsePrResponse, PR_SYSTEM_PROMPT } from './prPrompt'
-import { HISTORY_FORMAT, parseChanges, parseHistory, pullRequestUrl, remoteBranchUrl, remoteCommitUrl, remoteFileUrl, remoteTreeUrl } from './commits'
+import { HISTORY_FORMAT, parseChanges, parseHistory, pullRequestUrl, remoteBranchUrl, remoteRepoUrl, remoteCommitUrl, remoteFileUrl, remoteTreeUrl } from './commits'
 import {
   aggregateContributors, BRANCH_FORMAT, CONTRIBUTOR_FORMAT, parseBranches, parseRemotes, parseTags, REMOTE_BRANCH_FORMAT, TAG_FORMAT
 } from './explore'
@@ -377,10 +377,13 @@ export default function activate(orca: OrcaWorkerApi): void {
     })
   })
 
-  orca.panels.handle('scm.commit', ({ workspaceId, message, amend }) => {
+  orca.panels.handle('scm.commit', ({ workspaceId, message, amend, signoff, scope }) => {
     const text = message.trim()
     return mutate(workspaceId, async (cwd) => {
       const op = await operation(cwd)
+      // "Commit All" stages everything first, "Commit Staged" refuses to run with nothing staged, as in VS Code.
+      if (scope === 'all') await git(cwd, ['add', '-A'])
+      else if (scope === 'staged' && (await status(cwd)).staged.length === 0) throw new Error('There are no staged changes to commit.')
       // Mid-operation, an empty message means "use the one Git prepared" (MERGE_MSG and friends).
       if (!text && !amend && !op) throw coded('invalid_params', 'Enter a commit message.')
       if (op === 'rebase' && !amend) {
@@ -388,7 +391,7 @@ export default function activate(orca: OrcaWorkerApi): void {
         await git(cwd, ['rebase', '--continue'], [0], { GIT_EDITOR: 'true' })
         return
       }
-      const args = ['commit', ...(amend ? ['--amend'] : [])]
+      const args = ['commit', ...(amend ? ['--amend'] : []), ...(signoff ? ['--signoff'] : [])]
       args.push(...(text ? ['-m', text] : ['--no-edit']))
       await git(cwd, args)
     })
@@ -477,10 +480,12 @@ export default function activate(orca: OrcaWorkerApi): void {
     return { branches }
   })
 
-  orca.panels.handle('scm.checkout', ({ workspaceId, name, create }) => {
+  orca.panels.handle('scm.checkout', ({ workspaceId, name, create, from }) => {
     assertSafeBranch(name)
+    if (from !== undefined) assertSafeBranch(from)
     return mutate(workspaceId, async (cwd) => {
-      await git(cwd, ['switch', ...(create ? ['-c'] : []), name])
+      // "Create Branch From…" starts the branch at `from` instead of HEAD.
+      await git(cwd, ['switch', ...(create ? ['-c'] : []), name, ...(create && from ? [from] : [])])
     })
   })
 
@@ -490,6 +495,10 @@ export default function activate(orca: OrcaWorkerApi): void {
     return name.trim()
   }
 
+  const cleanRemoteName = (name: unknown): string => {
+    if (typeof name !== 'string' || !/^[\w][\w.-]{0,63}$/.test(name.trim())) throw coded('invalid_params', 'Invalid remote name.')
+    return name.trim()
+  }
   orca.panels.handle('scm.branchAction', ({ workspaceId, action, name, newName }) =>
     mutate(workspaceId, async (cwd) => {
       const current = (await git(cwd, ['symbolic-ref', '--short', '-q', 'HEAD'], [0, 1])).stdout.trim()
@@ -497,10 +506,20 @@ export default function activate(orca: OrcaWorkerApi): void {
         const branch = cleanRefName(name, 'branch name')
         if (branch === current) throw new Error('A branch cannot be merged into itself.')
         await git(cwd, ['merge', '--no-edit', branch])
-      } else if (action === 'delete') {
+      } else if (action === 'rebase') {
+        const branch = cleanRefName(name, 'branch name')
+        if (branch === current) throw new Error('A branch cannot be rebased onto itself.')
+        await git(cwd, ['rebase', branch], [0], { GIT_EDITOR: 'true' })
+      } else if (action === 'delete' || action === 'forceDelete') {
         const branch = cleanRefName(name, 'branch name')
         if (branch === current) throw new Error('Switch to another branch before deleting this one.')
-        await git(cwd, ['branch', '-d', '--', branch])
+        await git(cwd, ['branch', action === 'forceDelete' ? '-D' : '-d', '--', branch])
+      } else if (action === 'deleteRemote') {
+        // `origin/topic`: the first segment is the remote, as `git branch -r` prints it.
+        const full = cleanRefName(name, 'branch name')
+        const cut = full.indexOf('/')
+        if (cut < 1) throw coded('invalid_params', 'Pick a remote branch such as origin/topic.')
+        await git(cwd, ['push', cleanRemoteName(full.slice(0, cut)), '--delete', '--', full.slice(cut + 1)])
       } else if (action === 'rename') {
         const next = cleanRefName(newName, 'branch name')
         if (!current) throw new Error('Check out a branch first: HEAD is detached.')
@@ -509,10 +528,6 @@ export default function activate(orca: OrcaWorkerApi): void {
     })
   )
 
-  const cleanRemoteName = (name: unknown): string => {
-    if (typeof name !== 'string' || !/^[\w][\w.-]{0,63}$/.test(name.trim())) throw coded('invalid_params', 'Invalid remote name.')
-    return name.trim()
-  }
   const cleanRemoteUrl = (url: unknown): string => {
     const v = typeof url === 'string' ? url.trim() : ''
     // https, ssh and scp-style only: never `ext::`, `file:` or anything that starts like an option.
@@ -529,14 +544,38 @@ export default function activate(orca: OrcaWorkerApi): void {
     })
   )
 
-  orca.panels.handle('scm.tagAction', ({ workspaceId, action, name }) =>
+  orca.panels.handle('scm.tagAction', ({ workspaceId, action, name, message, remote }) =>
     mutate(workspaceId, async (cwd) => {
+      if (action === 'push') {
+        await git(cwd, ['push', ...(remote ? [cleanRemoteName(remote)] : []), '--tags'])
+        return
+      }
       const tag = cleanRefName(name, 'tag name')
-      if (action === 'create') await git(cwd, ['tag', '--', tag])
-      else if (action === 'delete') await git(cwd, ['tag', '-d', '--', tag])
-      else throw coded('invalid_params', `Unknown tag action: ${String(action)}`)
+      if (action === 'create') {
+        const text = typeof message === 'string' ? message.trim() : ''
+        await git(cwd, text ? ['tag', '-a', '-m', text, '--', tag] : ['tag', '--', tag])
+      } else if (action === 'delete') await git(cwd, ['tag', '-d', '--', tag])
+      else if (action === 'deleteRemote') {
+        const to = remote ? cleanRemoteName(remote) : ((await git(cwd, ['remote'])).stdout.split('\n').filter(Boolean)[0] ?? '')
+        if (!to) throw new Error('This repository has no remote.')
+        await git(cwd, ['push', to, '--delete', `refs/tags/${tag}`])
+      } else throw coded('invalid_params', `Unknown tag action: ${String(action)}`)
     })
   )
+
+  /** What the "…" menu's pickers choose from: remotes, remote branches and tags. */
+  orca.panels.handle('scm.refs', async ({ workspaceId }) => {
+    const cwd = await folder(workspaceId)
+    const lines = async (args: string[]) => (await git(cwd, args, [0, 1])).stdout.split('\n').map((l) => l.trim()).filter(Boolean)
+    const remotes = (await lines(['remote'])).slice(0, 50)
+    // Full names, because `origin/HEAD` shortens to a bare `origin`, which is not a branch.
+    const remoteBranches = (await lines(['for-each-ref', '--format=%(refname)', 'refs/remotes']))
+      .filter((n) => !n.endsWith('/HEAD'))
+      .map((n) => n.replace(/^refs\/remotes\//, ''))
+      .slice(0, 500)
+    const tags = (await lines(['tag', '--sort=-creatordate'])).slice(0, 500)
+    return { remotes, remoteBranches, tags }
+  })
 
   /** `git clone` next to the current repository (its parent folder), named after the URL; never over an existing folder. */
   orca.panels.handle('scm.clone', async ({ workspaceId, url }) => {
@@ -558,15 +597,19 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   orca.panels.handle('scm.gitOutput', async () => ({ text: gitOutput.length ? gitOutput.join('\n') : 'Nothing has been run yet. Changes, pulls, pushes and fetches made from this panel are listed here.' }))
 
-  orca.panels.handle('scm.sync', ({ workspaceId, action }) =>
+  orca.panels.handle('scm.sync', ({ workspaceId, action, rebase, force, all, prune, remote, branch }) =>
     mutate(workspaceId, async (cwd) => {
-      const pull = () => git(cwd, ['pull'])
+      // A remote and branch only ever reach git as separate, validated arguments ("Pull from…", "Push to…").
+      const to = remote ? [cleanRemoteName(remote), ...(branch ? [cleanRefName(branch, 'branch name')] : [])] : []
+      const pull = () => git(cwd, ['pull', ...(rebase ? ['--rebase'] : []), ...to])
       const push = async () => {
         const current = await status(cwd)
+        const lease = force ? ['--force-with-lease'] : []
+        if (remote) await git(cwd, ['push', ...lease, ...(current.upstream ? [] : ['--set-upstream']), cleanRemoteName(remote), 'HEAD'])
         // A new branch has no upstream yet; publish it the way VS Code's "Publish Branch" does.
-        await git(cwd, current.upstream ? ['push'] : ['push', '--set-upstream', 'origin', 'HEAD'])
+        else await git(cwd, current.upstream ? ['push', ...lease] : ['push', ...lease, '--set-upstream', 'origin', 'HEAD'])
       }
-      if (action === 'fetch') await git(cwd, ['fetch', '--prune'])
+      if (action === 'fetch') await git(cwd, ['fetch', ...(all ? ['--all'] : remote ? [cleanRemoteName(remote)] : []), ...(prune ? ['--prune'] : [])])
       else if (action === 'pull') await pull()
       else if (action === 'push') await push()
       else {
@@ -1400,6 +1443,51 @@ export default function activate(orca: OrcaWorkerApi): void {
     return { worktrees }
   })
 
+
+  /** Orca's own CLI, so worktrees made or removed here are known to Orca (its sidebar, setup hooks, metadata). */
+  const orcaCliPath = () => process.env.ORCA_SCM_CLI || '/Applications/Orca.app/Contents/Resources/bin/orca'
+  function orcaCli(args: string[]): Promise<string> {
+    return new Promise((done, fail) => {
+      execFile(orcaCliPath(), args, { timeout: 120_000, maxBuffer: 4_000_000 }, (error, out, stderr) => {
+        logGit(['orca', ...args], error ? 1 : 0, stderr)
+        if (error) fail(new Error((stderr || out || error.message).trim().slice(0, 300)))
+        else done(out)
+      })
+    })
+  }
+
+  orca.panels.handle('scm.worktreeCreate', async ({ workspaceId, name, base }) => {
+    const wanted = typeof name === 'string' ? name.trim() : ''
+    if (!/^[A-Za-z0-9][\w./-]{0,100}$/.test(wanted)) throw coded('invalid_params', 'Use letters, numbers, dots, dashes or slashes for the worktree name.')
+    if (base !== undefined) assertSafeBranch(base)
+    const cwd = await folder(workspaceId)
+    // The main worktree is the repository's identity for Orca, wherever this panel happens to be focused.
+    const main = parseWorktreeList((await git(cwd, ['worktree', 'list', '--porcelain'])).stdout)[0]?.path ?? cwd
+    await orcaCli(['worktree', 'create', '--name', wanted, '--repo', `path:${main}`, ...(base ? ['--base-branch', base] : []), '--activate', '--json'])
+    return { created: true as const }
+  })
+
+  orca.panels.handle('scm.worktreeAction', async ({ workspaceId, path, action }) => {
+    const cwd = await folder(workspaceId)
+    const listed = parseWorktreeList((await git(cwd, ['worktree', 'list', '--porcelain'])).stdout)
+    // Only a path git itself lists is acted on, never one the panel merely names.
+    const index = listed.findIndex((w) => realPath(w.path) === realPath(String(path)))
+    if (index < 0) throw coded('invalid_params', 'That is not a worktree of this repository.')
+    const target = listed[index]!
+    if (action === 'copyPath') await copyToClipboard(target.path)
+    else if (action === 'reveal') {
+      const [cmd, args]: [string, string[]] =
+        process.platform === 'darwin' ? ['open', [target.path]] : process.platform === 'win32' ? ['explorer', [target.path]] : ['xdg-open', [target.path]]
+      execFile(process.env.ORCA_SCM_OPEN_COMMAND || cmd, process.env.ORCA_SCM_OPEN_COMMAND ? [target.path] : args, () => {})
+    } else if (action === 'unlock') await git(cwd, ['worktree', 'unlock', target.path])
+    else if (action === 'remove') {
+      if (index === 0) throw new Error('The main worktree cannot be removed.')
+      if (realPath(target.path) === realPath(cwd)) throw new Error('Switch to another worktree before removing this one.')
+      await orcaCli(['worktree', 'rm', '--worktree', `path:${target.path}`, '--json'])
+    } else throw coded('invalid_params', `Unknown worktree action: ${String(action)}`)
+    return { done: true as const }
+  })
+
   orca.panels.handle('scm.worktreeOpen', async ({ target }) => {
     const { workspaces } = await orca.host.call('workspace.list')
     // Only a workspace Orca itself lists can be opened; the panel cannot name an arbitrary id.
@@ -1525,6 +1613,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     const branch = (await git(cwd, ['symbolic-ref', '--short', '-q', 'HEAD'], [0, 1])).stdout.trim()
     const { url: remoteUrl } = await branchRemote(cwd, branch || 'HEAD')
     if (!remoteUrl) return { url: null }
+    if (kind === 'repo') return { url: remoteRepoUrl(remoteUrl) }
     if (kind === 'branch') return { url: branch ? remoteBranchUrl(remoteUrl, branch) : null }
     if (typeof hash !== 'string') throw coded('invalid_params', 'A commit is needed.')
     assertSafeHash(hash)
@@ -1694,14 +1783,27 @@ export default function activate(orca: OrcaWorkerApi): void {
     return { stashes: parseStashes(out.stdout) }
   })
 
-  orca.panels.handle('scm.stashPush', ({ workspaceId, message }) =>
+  /** "View Stash…": the stash is a commit, so it opens in the same viewer as one. */
+  orca.panels.handle('scm.stashOpen', async ({ workspaceId, index }) => {
+    assertStashIndex(index)
+    const cwd = await folder(workspaceId)
+    const hash = (await git(cwd, ['rev-parse', '--verify', `stash@{${index}}`])).stdout.trim()
+    const relative = await writeDiffStub(cwd, { workspaceId, hash, path: null }, `stash@{${index}}`)
+    await orca.host.call('editor.open', { workspaceId, path: relative })
+    return { opened: true as const }
+  })
+
+  orca.panels.handle('scm.stashPush', ({ workspaceId, message, mode }) =>
     mutate(workspaceId, async (cwd) => {
       const text = message.trim()
-      await git(cwd, ['stash', 'push', '--include-untracked', ...(text ? ['-m', text] : [])])
+      // `untracked` stays the default, as the Stashes header button has always behaved.
+      const flag = mode === 'tracked' ? [] : mode === 'staged' ? ['--staged'] : ['--include-untracked']
+      await git(cwd, ['stash', 'push', ...flag, ...(text ? ['-m', text] : [])])
     })
   )
 
   orca.panels.handle('scm.stashApply', ({ workspaceId, index, action }) => {
+    if (action === 'clear') return mutate(workspaceId, async (cwd) => { await git(cwd, ['stash', 'clear']) })
     assertStashIndex(index)
     if (action !== 'apply' && action !== 'pop' && action !== 'drop') {
       throw coded('invalid_params', `Unknown stash action: ${String(action)}`)

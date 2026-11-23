@@ -345,9 +345,21 @@ declare module 'orca' {
     /** Opens GitHub's "revert" pull request for a merged one, as the Revert button on its page does. */
     'scm.prRevert': { input: { workspaceId: string; number: number }; output: { number: number; url: string } }
     /** Merge, delete or rename branches (`name` / `newName`). */
-    'scm.branchAction': { input: { workspaceId: string; action: 'merge' | 'delete' | 'rename'; name?: string; newName?: string }; output: ScmStatus }
+    'scm.branchAction': { input: { workspaceId: string; action: 'merge' | 'rebase' | 'delete' | 'forceDelete' | 'deleteRemote' | 'rename'; name?: string; newName?: string }; output: ScmStatus }
     'scm.remoteAction': { input: { workspaceId: string; action: 'add' | 'remove' | 'prune'; name?: string; url?: string }; output: ScmStatus }
-    'scm.tagAction': { input: { workspaceId: string; action: 'create' | 'delete'; name: string }; output: ScmStatus }
+    'scm.tagAction': {
+      input: { workspaceId: string; action: 'create' | 'delete' | 'deleteRemote' | 'push'; name?: string; message?: string; remote?: string }
+      output: ScmStatus
+    }
+    /** Remotes, remote branches and tags, for the "…" menu's pickers. */
+    'scm.refs': { input: { workspaceId: string }; output: { remotes: string[]; remoteBranches: string[]; tags: string[] } }
+    /** A new worktree made through Orca itself, so it shows up as a workspace. `base` is the branch or ref it starts from. */
+    'scm.worktreeCreate': { input: { workspaceId: string; name: string; base?: string }; output: { created: true } }
+    /** Acts on one of this repository's worktrees; `path` must be listed by `git worktree list`. */
+    'scm.worktreeAction': {
+      input: { workspaceId: string; path: string; action: 'reveal' | 'copyPath' | 'remove' | 'unlock' }
+      output: { done: true }
+    }
     /** Clones a repository next to this one (its parent folder). */
     'scm.clone': { input: { workspaceId: string; url: string }; output: { path: string } }
     /** Copies a changed file's absolute or repository-relative path. */
@@ -438,7 +450,7 @@ declare module 'orca' {
     }
     /** A web link for a commit, the repository at a commit, a file at a commit, or a branch; null where the host is unknown. */
     'scm.remoteLink': {
-      input: { workspaceId: string; kind: 'commit' | 'tree' | 'file' | 'branch'; hash?: string; path?: string }
+      input: { workspaceId: string; kind: 'commit' | 'tree' | 'file' | 'branch' | 'repo'; hash?: string; path?: string }
       output: { url: string | null }
     }
     /** Files a commit changed, against its first parent, with line stats. */
@@ -492,15 +504,17 @@ declare module 'orca' {
       input: { workspaceId: string; hash: string }
       output: { text: string; truncated: boolean }
     }
+    /** Opens a stash's changes in the viewer a commit uses. */
+    'scm.stashOpen': { input: { workspaceId: string; index: number }; output: { opened: true } }
     'scm.stashes': { input: { workspaceId: string }; output: { stashes: ScmStash[] } }
     /** Stashes staged and unstaged changes, untracked files included. */
     'scm.stashPush': {
-      input: { workspaceId: string; message: string }
+      input: { workspaceId: string; message: string; mode?: 'tracked' | 'untracked' | 'staged' }
       output: ScmStatus
     }
     /** `pop` applies then drops; `apply` keeps the stash; `drop` deletes it unapplied. */
     'scm.stashApply': {
-      input: { workspaceId: string; index: number; action: 'apply' | 'pop' | 'drop' }
+      input: { workspaceId: string; index: number; action: 'apply' | 'pop' | 'drop' | 'clear' }
       output: ScmStatus
     }
     /** The focused workspace, or null when none is open or it is not a Git repository. */
@@ -516,16 +530,29 @@ declare module 'orca' {
     /** Throws away working-tree changes; untracked files are deleted. */
     'scm.discard': { input: { workspaceId: string; paths: string[] }; output: ScmStatus }
     'scm.commit': {
-      input: { workspaceId: string; message: string; amend: boolean }
+      input: { workspaceId: string; message: string; amend: boolean; signoff?: boolean; scope?: 'staged' | 'all' }
       output: ScmStatus
     }
     'scm.branches': { input: { workspaceId: string }; output: { branches: ScmBranch[] } }
     'scm.checkout': {
-      input: { workspaceId: string; name: string; create: boolean }
+      input: { workspaceId: string; name: string; create: boolean; from?: string }
       output: ScmStatus
     }
     'scm.sync': {
-      input: { workspaceId: string; action: 'fetch' | 'pull' | 'push' | 'sync' }
+      input: {
+        workspaceId: string
+        action: 'fetch' | 'pull' | 'push' | 'sync'
+        /** Pull with --rebase. */
+        rebase?: boolean
+        /** Push with --force-with-lease. */
+        force?: boolean
+        /** Fetch every remote. */
+        all?: boolean
+        prune?: boolean
+        /** "Pull from…" / "Push to…" / "Fetch from…". */
+        remote?: string
+        branch?: string
+      }
       output: ScmStatus
     }
     /** Opens Orca's own diff tab for one file in the editor area, like VS Code's click-a-change. */

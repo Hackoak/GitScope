@@ -80,6 +80,10 @@ const handlers = {
     { path: '/r/other', name: 'other', branch: 'feat/y', head: 'ccccccc', detached: false, locked: true, isMain: false, isCurrent: false, workspaceId: 'w-other', changes: 0 }
   ] }),
   'scm.worktreeOpen': () => ({ opened: true }),
+  'scm.refs': () => ({ remotes: ['origin', 'up'], remoteBranches: ['origin/main', 'origin/side', 'up/x'], tags: ['v1', 'v2'] }),
+  'scm.worktreeAction': () => ({ done: true }),
+  'scm.worktreeCreate': () => ({ created: true }),
+  'scm.stashOpen': () => ({ opened: true }),
   'scm.prCurrent': () => prCurrent,
   'scm.prList': (i) => ({ repo: 'acme/app', prs: PRS[i.filter] }),
   'scm.prDefaults': () => DEFAULTS,
@@ -192,13 +196,114 @@ await click('#menu [data-sub=""]')
 check(menuText().includes('Clone…'), 'Back returns to the top')
 await click('#menu [data-sub="Tags"]'); await click('#menu [data-menu="createTag"]')
 d.querySelector('#menu input').value = 'v1.2'; await click('#menu [data-menu="submit"]')
-check(called('scm.tagAction', (i) => i.action === 'create' && i.name === 'v1.2'), 'Create Tag sends the name')
+d.querySelector('#menu input').value = ''; await click('#menu [data-menu="submit"]')
+check(called('scm.tagAction', (i) => i.action === 'create' && i.name === 'v1.2' && i.message === undefined), 'Create Tag sends the name, and no message when none is typed')
 await click('[data-act="repoMenu"]'); await click('#menu [data-sub="Remote"]'); await click('#menu [data-menu="addRemote"]')
 d.querySelector('#menu input').value = 'up https://github.com/a/b.git'; await click('#menu [data-menu="submit"]')
 check(called('scm.remoteAction', (i) => i.action === 'add' && i.name === 'up' && i.url === 'https://github.com/a/b.git'), 'Add Remote splits name and URL')
 await click('[data-act="repoMenu"]'); await click('#menu [data-menu="gitOutput"]')
 check(called('scm.gitOutput') && d.querySelector('#prform .gitout') !== null, 'Show Git Output opens the log')
 await click('#prform [data-act="prFormClose"]')
+{
+  // The "…" menu's submenus are VS Code's, item for item, and each item sends the request it names.
+  const open = async (name) => { await click('[data-act="repoMenu"]'); await click(`#menu [data-sub="${name}"]`) }
+  const labels = () => [...d.querySelectorAll('#menu .mi')].map((b) => b.textContent.trim())
+  const pick = (name) => click(`#menu [data-menu="pickedBranch"][data-name="${name}"]`)
+  const yes = () => click('#menu [data-menu="confirmYes"]')
+  const typeIn = async (v) => { d.querySelector('#menu input').value = v; await click('#menu [data-menu="submit"]') }
+  const has = (want, got) => want.filter((t) => !got.some((g) => g.startsWith(t)))
+  const sections = {
+    Commit: ['Commit', 'Commit Staged', 'Commit All', 'Undo Last Commit', 'Abort Rebase', 'Commit (Amend)', 'Commit Staged (Amend)', 'Commit All (Amend)', 'Commit (Signed Off)', 'Commit Staged (Signed Off)', 'Commit All (Signed Off)'],
+    Changes: ['Stage All Changes', 'Unstage All Changes', 'Discard All Changes'],
+    'Pull, Push': ['Sync', 'Sync (Rebase)', 'Pull', 'Pull (Rebase)', 'Pull from', 'Push', 'Push (Force)', 'Push to', 'Push to… (Force)', 'Fetch', 'Fetch (Prune)', 'Fetch From All Remotes'],
+    Branch: ['Merge Branch', 'Rebase Branch', 'Create Branch', 'Create Branch From', 'Rename Branch', 'Delete Branch', 'Delete Remote Branch', 'Publish Branch'],
+    Remote: ['Add Remote', 'Remove Remote'],
+    Stash: ['Stash…', 'Stash (Include Untracked)', 'Stash Staged', 'Apply Latest Stash', 'Apply Stash', 'Pop Latest Stash', 'Pop Stash', 'Drop Stash', 'Drop All Stashes', 'View Stash'],
+    Tags: ['Create Tag', 'Delete Tag', 'Delete Remote Tag', 'Push Tags'],
+    Worktrees: ['Create Worktree', 'Delete Worktree']
+  }
+  for (const [name, want] of Object.entries(sections)) { await open(name); const miss = has(want, labels()); check(!miss.length, `the ${name} submenu has every VS Code item; missing ${miss.join(', ')} in ${labels().join(' | ')}`) }
+  await open('Remote'); check(!labels().some((l) => l.startsWith('Fetch All')), 'Fetch lives under Pull, Push, not Remote')
+
+  d.getElementById('msg').value = 'subject'; d.getElementById('msg').dispatchEvent(new w.Event('input', { bubbles: true })); await tick()
+  await open('Commit'); await click('#menu [data-menu="commitX"][data-scope="staged"][data-signoff="1"]')
+  check(called('scm.commit', (i) => i.scope === 'staged' && i.signoff === true && i.amend === false && i.message === 'subject'), 'Commit Staged (Signed Off) sends scope and sign-off')
+  d.getElementById('msg').value = 'again'; d.getElementById('msg').dispatchEvent(new w.Event('input', { bubbles: true })); await tick()
+  await open('Commit'); await click('#menu [data-menu="commitX"][data-scope="all"][data-amend="1"]')
+  check(called('scm.commit', (i) => i.scope === 'all' && i.amend === true && i.signoff === undefined), 'Commit All (Amend) sends scope and amend, no sign-off')
+
+  await open('Pull, Push'); await click('#menu [data-menu="syncRebase"]')
+  check(called('scm.sync', (i) => i.action === 'sync' && i.rebase === true), 'Sync (Rebase)')
+  await open('Pull, Push'); await click('#menu [data-menu="pullRebase"]')
+  check(called('scm.sync', (i) => i.action === 'pull' && i.rebase === true && i.remote === undefined), 'Pull (Rebase)')
+  await open('Pull, Push'); await click('#menu [data-menu="pullFrom"]'); await tick(); await pick('up'); await tick()
+  check(!d.querySelector('#menu [data-name="origin/main"]') && !!d.querySelector('#menu [data-name="x"]'), 'Pull from… lists only the chosen remote\'s branches')
+  await pick('x')
+  check(called('scm.sync', (i) => i.action === 'pull' && i.remote === 'up' && i.branch === 'x'), 'Pull from… sends the remote and branch')
+  await open('Pull, Push'); await click('#menu [data-menu="pushForce"]')
+  check(!called('scm.sync', (i) => i.force === true && i.remote === undefined), 'Push (Force) asks before sending anything')
+  await yes()
+  check(called('scm.sync', (i) => i.action === 'push' && i.force === true), 'Push (Force) after confirming')
+  await open('Pull, Push'); await click('#menu [data-menu="pushTo"]:not([data-force])'); await tick(); await pick('origin')
+  check(called('scm.sync', (i) => i.action === 'push' && i.remote === 'origin' && i.force === undefined), 'Push to… sends the remote')
+  await open('Pull, Push'); await click('#menu [data-menu="pushTo"][data-force]'); await tick(); await pick('up')
+  check(called('scm.sync', (i) => i.action === 'push' && i.remote === 'up' && i.force === true), 'Push to… (Force)')
+  await open('Pull, Push'); await click('#menu [data-menu="fetchPrune"]')
+  check(called('scm.sync', (i) => i.action === 'fetch' && i.prune === true && i.all === undefined), 'Fetch (Prune)')
+  await open('Pull, Push'); await click('#menu [data-menu="fetchAll"]')
+  check(called('scm.sync', (i) => i.action === 'fetch' && i.all === true), 'Fetch From All Remotes')
+
+  await open('Branch'); await click('#menu [data-menu="rebaseBranch"]'); await pick('topic'); await yes()
+  check(called('scm.branchAction', (i) => i.action === 'rebase' && i.name === 'topic'), 'Rebase Branch… asks, then rebases')
+  await open('Branch'); await click('#menu [data-menu="branchFrom"]'); await tick()
+  check(['main', 'topic', 'origin/side', 'v1'].every((n) => d.querySelector(`#menu [data-name="${n}"]`)), 'Create Branch From… offers branches, remote branches and tags')
+  await pick('origin/side'); await typeIn('from-side')
+  check(called('scm.checkout', (i) => i.name === 'from-side' && i.create === true && i.from === 'origin/side'), 'Create Branch From… starts at the chosen ref')
+  await open('Branch'); await click('#menu [data-menu="deleteBranch"][data-force]'); await pick('topic'); await yes()
+  check(called('scm.branchAction', (i) => i.action === 'forceDelete' && i.name === 'topic'), 'Delete Branch (Force)… asks first')
+  await open('Branch'); await click('#menu [data-menu="deleteRemoteBranch"]'); await tick(); await pick('origin/side')
+  check(!called('scm.branchAction', (i) => i.action === 'deleteRemote'), 'Delete Remote Branch… asks before touching the remote')
+  await yes()
+  check(called('scm.branchAction', (i) => i.action === 'deleteRemote' && i.name === 'origin/side'), 'Delete Remote Branch…')
+
+  await open('Remote'); await click('#menu [data-menu="removeRemote"]'); await tick(); await pick('up'); await yes()
+  check(called('scm.remoteAction', (i) => i.action === 'remove' && i.name === 'up'), 'Remove Remote… picks from the real remotes')
+
+  await open('Stash'); await click('#menu [data-menu="stashX"][data-mode="untracked"]'); await typeIn('wip msg')
+  check(called('scm.stashPush', (i) => i.mode === 'untracked' && i.message === 'wip msg'), 'Stash (Include Untracked)')
+  await open('Stash'); await click('#menu [data-menu="stashX"][data-mode="tracked"]'); await typeIn('')
+  check(called('scm.stashPush', (i) => i.mode === 'tracked' && i.message === ''), 'Stash with no message')
+  await open('Stash'); await click('#menu [data-menu="stashX"][data-mode="staged"]'); await typeIn('s')
+  check(called('scm.stashPush', (i) => i.mode === 'staged'), 'Stash Staged')
+  await open('Stash'); await click('#menu [data-menu="stashPick"][data-do="apply"]'); await pick('stash@{0}: wip')
+  check(called('scm.stashApply', (i) => i.index === 0 && i.action === 'apply'), 'Apply Stash… picks a stash')
+  await open('Stash'); await click('#menu [data-menu="stashPick"][data-do="view"]'); await pick('stash@{0}: wip')
+  check(called('scm.stashOpen', (i) => i.index === 0), 'View Stash… opens it')
+  await open('Stash'); await click('#menu [data-menu="stashPick"][data-do="drop"]'); await pick('stash@{0}: wip')
+  check(!called('scm.stashApply', (i) => i.action === 'drop'), 'Drop Stash… asks first'); await yes()
+  check(called('scm.stashApply', (i) => i.action === 'drop' && i.index === 0), 'Drop Stash… after confirming')
+  await open('Stash'); await click('#menu [data-menu="stashDropAll"]'); await yes()
+  check(called('scm.stashApply', (i) => i.action === 'clear'), 'Drop All Stashes…')
+
+  await open('Tags'); await click('#menu [data-menu="createTag"]'); await typeIn('v3'); await typeIn('release three')
+  check(called('scm.tagAction', (i) => i.action === 'create' && i.name === 'v3' && i.message === 'release three'), 'Create Tag… takes a message too')
+  await open('Tags'); await click('#menu [data-menu="deleteTag"]'); await tick(); await pick('v2')
+  check(called('scm.tagAction', (i) => i.action === 'delete' && i.name === 'v2'), 'Delete Tag… picks from the real tags')
+  await open('Tags'); await click('#menu [data-menu="deleteRemoteTag"]'); await tick(); await pick('v1'); await yes()
+  check(called('scm.tagAction', (i) => i.action === 'deleteRemote' && i.name === 'v1'), 'Delete Remote Tag…')
+  await open('Tags'); await click('#menu [data-menu="pushTags"]'); await yes()
+  check(called('scm.tagAction', (i) => i.action === 'push'), 'Push Tags')
+
+  await open('Worktrees'); await click('#menu [data-menu="createWorktree"]'); await typeIn('feature-x')
+  check(called('scm.worktreeCreate', (i) => i.name === 'feature-x'), 'Create Worktree…')
+  await open('Worktrees'); await click('#menu [data-menu="deleteWorktree"]'); await pick('feat/y')
+  check(!called('scm.worktreeAction', (i) => i.action === 'remove'), 'Delete Worktree… asks first'); await yes()
+  check(called('scm.worktreeAction', (i) => i.action === 'remove' && i.path === '/r/other'), 'Delete Worktree… removes the picked one')
+  await click('[data-act="repoMenu"]'); await click('#menu [data-menu="openRepoRemote"]')
+  check(called('scm.remoteLink', (i) => i.kind === 'repo'), 'Open Repository on Remote')
+  await click('[data-act="repoMenu"]'); await click('#menu [data-menu="revealRepo"]')
+  check(called('scm.worktreeAction', (i) => i.action === 'reveal' && i.path === '/r/wt'), 'Reveal in File Explorer shows this worktree')
+}
 check(!text().includes('Working tree clean'), 'no "working tree clean" message')
 check(![...d.querySelectorAll('#repos .wt .wtag')].some((t) => t.textContent === 'main'), 'no "main" tag on worktree rows')
 check(d.querySelector('#repos .wt .pill')?.title === '2 uncommitted changes', 'the count on a worktree says what it counts')
@@ -267,7 +372,7 @@ check(called('scm.copy', (i) => i.text === H('a')) && text().includes('Commit ha
 await rightClick(row); await click('#menu [data-sub="Copy As"]'); await click('[data-menu="cMessage"]')
 check(called('scm.copy', (i) => i.text.startsWith('Top <b>commit</b>')), 'copy commit message')
 await rightClick(row); await click('[data-menu="cRemote"]')
-check(called('openExternal') && calls.find(([n]) => n === 'openExternal')[1].includes('github.com/acme/app/commit'), 'open commit in browser')
+check(called('openExternal') && calls.filter(([n]) => n === 'openExternal').at(-1)[1].includes('github.com/acme/app/commit'), 'open commit in browser')
 
 // ---- GitLens's commit section: arrows for unpushed commits, hover actions, the full menu, toolbar and filters ----
 {
@@ -619,7 +724,22 @@ prCurrent = savedPrCurrent
   check(wtRows.length >= 2 && wtRows.every((r) => r.querySelector('[data-act="wtMenu"]')), 'every worktree row has a More button')
   await click('#repos .row.wt:not(.cur) [data-act="wtMenu"]')
   check(menuTxt().includes('Pull') && menuTxt().includes('Fetch') && !menuTxt().includes('Clone'), 'another worktree gets its own short menu')
+  // Rows are main (index 0, not current), the current worktree, and a locked linked one (index 1 of the others).
+  await click('#repos .row.wt:not(.cur) [data-act="wtMenu"]', 0)
+  check(['Reveal in File Explorer', 'Copy Path'].every((t) => menuTxt().includes(t)) && !menuTxt().includes('Delete Worktree') && !menuTxt().includes('Unlock'), 'the main worktree can be revealed and copied, but not deleted or unlocked: ' + menuTxt())
   d.body.dispatchEvent(new w.MouseEvent('click', { bubbles: true }))
+  await click('#repos .row.wt:not(.cur) [data-act="wtMenu"]', 1)
+  check(['Reveal in File Explorer', 'Copy Path', 'Unlock Worktree', 'Delete Worktree'].every((t) => menuTxt().includes(t)), 'a locked linked worktree can be revealed, copied, unlocked and deleted: ' + menuTxt())
+  await click('#menu [data-menu="wtAct"][data-do="copyPath"]')
+  check(called('scm.worktreeAction', (i) => i.action === 'copyPath' && i.path === '/r/other'), 'Copy Path names that worktree')
+  await click('#repos .row.wt:not(.cur) [data-act="wtMenu"]', 1); await click('#menu [data-menu="wtAct"][data-do="unlock"]')
+  check(called('scm.worktreeAction', (i) => i.action === 'unlock' && i.path === '/r/other'), 'Unlock Worktree')
+  const removals = () => calls.filter(([n, x]) => n === 'scm.worktreeAction' && x.action === 'remove').length
+  await click('#repos .row.wt:not(.cur) [data-act="wtMenu"]', 1); await click('#menu [data-menu="wtRemove"]')
+  const before = removals()
+  check(menuTxt().includes('Delete the worktree feat/y'), 'Delete Worktree… names the worktree in its question')
+  await click('#menu [data-menu="confirmYes"]')
+  check(removals() === before + 1 && called('scm.worktreeAction', (i) => i.action === 'remove' && i.path === '/r/other'), 'Delete Worktree removes it only after confirming')
   await click('#repos .row.wt.cur [data-act="wtMenu"]')
   check(menuTxt().includes('Clone…') && menuTxt().includes('Show Git Output'), 'the current worktree opens the full menu')
   d.body.dispatchEvent(new w.MouseEvent('click', { bubbles: true }))
