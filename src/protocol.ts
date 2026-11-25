@@ -489,7 +489,11 @@ declare module 'orca' {
         workspaceId: string
         path: string
         staged: boolean
-        id: string
+        /** One hunk; `lines` narrows it to those indexes of the hunk's `lines` (a partial hunk). */
+        id?: string
+        lines?: number[]
+        /** Several hunks, each whole or partial, applied as one patch. Used instead of `id`. */
+        edits?: { id: string; lines?: number[] }[]
         action: 'stage' | 'unstage' | 'discard'
       }
       output: ScmStatus
