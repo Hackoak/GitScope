@@ -150,14 +150,16 @@ const stub = (path) => JSON.stringify({ v: 1, workspaceId: 'w1', hash: HASH, pat
   } })
   await t.open(JSON.stringify({ v: 1, workspaceId: 'w1', kind: 'work', path: 'src/a.ts', staged: false }))
   const { d, w } = t
-  const buttons = [...d.querySelectorAll('tr.hunk .hacts button')].map((b) => b.textContent)
-  check(buttons.join('|') === 'Stage Hunk|Revert Hunk', 'an unstaged hunk offers Stage and Revert: ' + buttons)
-  await t.click('[data-hact="stage"]')
-  check(applied.length === 1 && applied[0].action === 'stage' && applied[0].path === 'src/a.ts' && applied[0].staged === false && applied[0].edits[0].id === 'h1' && applied[0].edits[0].lines === undefined, 'Stage Hunk stages the whole hunk by id')
+  // One block here (lines 1-3 of the hunk are a single run of changes): ➜ Revert and + Stage sit in the middle gutter.
+  const buttons = [...d.querySelectorAll('td.mid button')].map((x) => x.title)
+  check(buttons.join('|') === 'Revert Block|Stage Block', 'the gutter holds Revert and Stage for the block: ' + buttons)
+  check(d.querySelectorAll('td.mid .blk').length === 1 && d.querySelector('tr.hunk .blk') === null, 'one button group per change block, none on the hunk header')
+  await t.click('[data-bact="stage"]')
+  check(applied.length === 1 && applied[0].action === 'stage' && applied[0].path === 'src/a.ts' && applied[0].staged === false && applied[0].edits[0].id === 'h1' && JSON.stringify(applied[0].edits[0].lines) === '[1,2,3]', 'Stage Block stages every line of the block: ' + JSON.stringify(applied[0]))
   check(t.calls.filter(([n]) => n === 'scm.diff').length === 2, 'the diff is read again afterwards')
-  await t.click('[data-hact="discard"]')
-  check(applied.length === 1 && d.querySelector('[data-hact="discard"]').textContent.includes('again'), 'Revert Hunk asks for a second click')
-  await t.click('[data-hact="discard"]')
+  await t.click('[data-bact="discard"]')
+  check(applied.length === 1 && d.querySelector('[data-bact="discard"]').classList.contains('sure'), 'Revert Block asks for a second click')
+  await t.click('[data-bact="discard"]')
   check(applied.length === 2 && applied[1].action === 'discard', 'the second click reverts')
 
   // Select one added line by its number, then right-click.
@@ -181,21 +183,32 @@ const stub = (path) => JSON.stringify({ v: 1, workspaceId: 'w1', hash: HASH, pat
   const rev = applied[applied.length - 1]
   check(rev.action === 'discard' && JSON.stringify(rev.edits[0].lines) === '[1,2,3]', 'a multi-row selection sends every changed line: ' + JSON.stringify(rev))
 
+  // Two runs of changes split by a context line are two blocks, each with its own buttons and its own lines.
+  const two = 'diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,5 +1,5 @@\n-a\n+A\n mid\n-b\n+B\n tail\n'
+  const tb = mount({ extra: { 'scm.diff': () => ({ text: two, truncated: false }), 'scm.hunks': () => ({ hunks: [{ id: 'h9', header: '@@ -1,5 +1,5 @@', lines: [] }] }), 'scm.hunkApply': (i) => { applied.push(i); return {} } } })
+  await tb.open(JSON.stringify({ v: 1, workspaceId: 'w1', kind: 'work', path: 'f', staged: false }))
+  const groups = [...tb.d.querySelectorAll('.blk')]
+  check(groups.length === 2, 'two blocks, two button groups: ' + groups.length)
+  await tb.click('[data-bact="stage"]', 1)
+  check(JSON.stringify(applied[applied.length - 1].edits) === '[{"id":"h9","lines":[3,4]}]', 'the second block stages only its own lines: ' + JSON.stringify(applied[applied.length - 1].edits))
+  await tb.click('[data-mode="inline"]')
+  check(tb.d.querySelectorAll('table.inline td.mid .blk').length === 2, 'inline view keeps the block buttons')
+
   // A failed apply is reported and the diff is read again.
   const failing = mount({ extra: { 'scm.diff': () => ({ text, truncated: false }), 'scm.hunks': () => ({ hunks: hunkList }), 'scm.hunkApply': () => { throw new Error('This change was edited since it was shown.') } } })
   await failing.open(JSON.stringify({ v: 1, workspaceId: 'w1', kind: 'work', path: 'src/a.ts', staged: false }))
-  await failing.click('[data-hact="stage"]')
+  await failing.click('[data-bact="stage"]')
   check(failing.d.querySelector('.toast.bad')?.textContent.includes('edited since') && failing.calls.filter(([n]) => n === 'scm.diff').length === 2, 'a refused apply says why and refreshes')
 
   // Staged view: only Unstage; untracked file (no hunks) gets no controls.
   const st = mount({ extra: { 'scm.diff': () => ({ text, truncated: false }), 'scm.hunks': () => ({ hunks: hunkList }), 'scm.hunkApply': (i) => { applied.push(i); return {} } } })
   await st.open(JSON.stringify({ v: 1, workspaceId: 'w1', kind: 'work', path: 'src/a.ts', staged: true }))
-  check([...st.d.querySelectorAll('tr.hunk .hacts button')].map((b) => b.textContent).join('|') === 'Unstage Hunk', 'the staged view offers Unstage only')
-  await st.click('[data-hact="unstage"]')
-  check(applied[applied.length - 1].action === 'unstage' && applied[applied.length - 1].staged === true, 'Unstage Hunk unstages')
+  check([...st.d.querySelectorAll('td.mid button')].map((b) => b.title).join('|') === 'Unstage Block', 'the staged view offers Unstage only')
+  await st.click('[data-bact="unstage"]')
+  check(applied[applied.length - 1].action === 'unstage' && applied[applied.length - 1].staged === true, 'Unstage Block unstages')
   const none = mount({ extra: { 'scm.diff': () => ({ text, truncated: false }), 'scm.hunks': () => ({ hunks: [] }) } })
   await none.open(JSON.stringify({ v: 1, workspaceId: 'w1', kind: 'work', path: 'new.txt', staged: false }))
-  check(none.d.querySelector('.hacts') === null && none.d.querySelector('table.pick') === null, 'a file without hunks (untracked) has no staging controls')
+  check(none.d.querySelector('.blk') === null && none.d.querySelector('table.pick') === null, 'a file without hunks (untracked) has no staging controls')
 }
 
 // ---- the branch's changes over a base (opened from the create view) ----
