@@ -49,7 +49,8 @@ const handlers = {
   'scm.status': () => status,
   'scm.branches': () => ({ branches: [{ name: 'main', current: true }, { name: 'topic', current: false }] }),
   'scm.log': () => ({ commits, graph }),
-  'scm.stashes': () => ({ stashes: [{ index: 0, message: 'wip', date: '1 day ago' }] }),
+  'scm.stashes': () => ({ stashes: [{ index: 0, message: 'wip', date: '1 day ago', hash: 'c'.repeat(40) }, { index: 1, message: 'older', date: '2 days ago', hash: 'd'.repeat(40) }] }),
+  'scm.stashPatch': () => ({ text: 'PATCH', truncated: false }), 'scm.compareOpen': () => ({ opened: true }),
   'scm.hunks': () => ({ hunks: [{ id: 'h1', header: '@@ -1 +1 @@', lines: ['-old', '+new'] }] }),
   'scm.diff': () => ({ text: 'diff --git a/x b/x\n+hi\n', truncated: false }),
   'scm.show': () => ({ text: 'commit abc\n+line\n', truncated: false }),
@@ -317,8 +318,46 @@ check(called('scm.log', (i) => i.all === true), 'graph All mode')
 await click('[data-act="toggle"][data-key="graph"]')
 check(d.querySelectorAll('#graph .glane').length === 0, 'graph collapses')
 await click('[data-act="toggle"][data-key="stashes"]')
-await click('[data-act="stashDo"][data-do="pop"]')
-check(called('scm.stashApply', (i) => i.action === 'pop'), 'pop stash')
+// GitLens's hover buttons on a stash: Apply / Pop…, Open All Changes, Compare to/from HEAD, Rename…, Drop…
+check([...d.querySelectorAll('#stashes .stashrow')[0].querySelectorAll('.acts button')].map((b) => b.title).join('|') === 'Apply / Pop Stash…|Open All Changes|Compare with HEAD|Rename Stash…|Drop Stash…', 'the stash row has GitLens\'s five buttons')
+await click('#stashes [data-act="stashApplyMenu"]')
+check(d.querySelector('#menu [data-menu="stashRun"][data-do="apply"]') && d.querySelector('#menu [data-menu="stashRun"][data-do="pop"]') && !called('scm.stashApply', (i) => i.action === 'pop'), 'Apply / Pop opens one choice and does nothing yet')
+await click('#menu [data-menu="stashRun"][data-do="pop"]')
+check(called('scm.stashApply', (i) => i.action === 'pop' && i.index === 0), 'pop stash from the choice')
+await click('#stashes [data-act="stashApplyMenu"]'); await click('#menu [data-menu="stashRun"][data-do="apply"]')
+check(called('scm.stashApply', (i) => i.action === 'apply' && i.index === 0), 'apply stash from the choice')
+await click('#stashes [data-act="stashOpen"]')
+check(called('scm.stashOpen', (i) => i.index === 0), 'Open All Changes opens the stash')
+await click('#stashes [data-act="stashCmpHead"]')
+check(called('scm.compareOpen', (i) => i.from === 'HEAD' && i.to === 'c'.repeat(40) && i.toLabel === 'stash@{0}'), 'Compare to/from HEAD')
+await click('#stashes [data-act="stashRename"]')
+check(d.querySelector('#menu input').value === 'wip', 'Rename starts from the current message')
+{ const input = d.querySelector('#menu input'); input.value = 'renamed'; input.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); await tick() }
+check(called('scm.stashRename', (i) => i.index === 0 && i.message === 'renamed'), 'Rename Stash sends the new message')
+const drops = () => calls.filter(([n, i]) => n === 'scm.stashApply' && i.action === 'drop').length
+const dropsBefore = drops()
+await click('#stashes [data-act="stashDropAsk"]')
+check(drops() === dropsBefore && d.querySelector('#menu [data-menu="confirmYes"]'), 'Drop asks first')
+await click('#menu [data-menu="confirmYes"]')
+check(drops() === dropsBefore + 1, 'Drop after confirming')
+// Right-click menu: GitLens's groups.
+{
+  const row = d.querySelectorAll('#stashes .stashrow')[1]
+  row.dispatchEvent(new w.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 10, clientY: 10 })); await tick()
+  const labels = [...d.querySelectorAll('#menu .mi .lbl')].map((x) => x.textContent)
+  check(labels.join('|') === 'Apply / Pop Stash…|Rename Stash…|Drop Stash…|Inspect Details|Open All Changes|Compare to/from HEAD|Compare Working Tree to Here|Select for Compare|Copy SHA|Copy Message|Copy Changes (Patch)', 'stash context menu: ' + labels.join('|'))
+  await click('#menu [data-op="select"]')
+  d.querySelectorAll('#stashes .stashrow')[0].dispatchEvent(new w.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 10, clientY: 10 })); await tick()
+  check([...d.querySelectorAll('#menu .mi .lbl')].some((x) => x.textContent === 'Compare with Selected'), 'after Select for Compare the other stash offers Compare with Selected')
+  await click('#menu [data-op="cmpSelected"]')
+  check(called('scm.compareOpen', (i) => i.from === 'd'.repeat(40) && i.to === 'c'.repeat(40)), 'Compare with Selected compares the two stashes')
+  d.querySelectorAll('#stashes .stashrow')[0].dispatchEvent(new w.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 10, clientY: 10 })); await tick()
+  await click('#menu [data-op="cmpWork"]')
+  check(called('scm.compareOpen', (i) => i.from === 'c'.repeat(40) && i.to === undefined && i.toLabel === 'Working Tree'), 'Compare Working Tree to Here leaves `to` out')
+  d.querySelectorAll('#stashes .stashrow')[0].dispatchEvent(new w.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 10, clientY: 10 })); await tick()
+  await click('#menu [data-op="copyPatch"]'); await tick()
+  check(called('scm.copy', (i) => i.text === 'PATCH'), 'Copy Changes (Patch) copies the patch')
+}
 
 // ---- commits section (Orca's Git History) ----
 check(/2\s*\+/.test(d.getElementById('commitsHead').textContent), 'commits header shows count and +')

@@ -634,6 +634,7 @@ const ICONS = {
   users: '<circle cx="6" cy="5.5" r="2.2"/><path d="M2 13c0-2.4 1.8-4 4-4s4 1.6 4 4M10.5 3.6a2.2 2.2 0 0 1 0 3.8M12 9.3c1.3.5 2.2 1.7 2.2 3.7"/>',
   listFlat: '<path d="M3 4h10M3 8h10M3 12h10"/>',
   tag: '<path d="M2.5 8.2V2.5h5.7l5.3 5.3-5.7 5.7z"/><circle cx="5.3" cy="5.3" r=".8"/>',
+  edit: '<path d="M10.5 2.8l2.7 2.7-7.4 7.4-3.3.6.6-3.3zM9 4.3l2.7 2.7"/>',
   close: '<path d="M4 4l8 8M12 4l-8 8"/>', apply: '<path d="M8 3v8M4.5 7.5L8 11l3.5-3.5M3 13.5h10"/>',
   listTree: '<path d="M6 3.5h8M9 8h5M9 12.5h5M2.5 5v6.5a1.5 1.5 0 0 0 1.5 1.5h2M2.5 5a1.5 1.5 0 0 0 1.5 1.5h2"/>',
   copy: '<rect x="5.5" y="5.5" width="8" height="8" rx="1"/><path d="M3 10.5V3.5a1 1 0 0 1 1-1h7"/>',
@@ -1104,13 +1105,13 @@ function renderStashes() {
   const open = !state.collapsed.stashes
   let h = secHeader('stashes', 'Stashes', `<span class="pill">${state.stashes.length}</span>`)
   if (open) {
+    // GitLens's inline buttons on a stash, in its order: Apply / Pop Stash…, Open All Changes, Compare to/from HEAD, Rename Stash…, Drop Stash…
     h += state.stashes.map((st) => {
-      const armed = state.pending === 'stash:' + st.index
       const a = `data-index="${st.index}"`
-      return `<div class="xrow static" title="stash@{${st.index}}"><span class="ficon">${icon('stash')}</span>` +
+      return `<div class="xrow static stashrow" data-index="${st.index}" title="stash@{${st.index}}"><span class="ficon">${icon('stash')}</span>` +
         `<span class="xmain"><span class="xname">${esc(st.message)}</span><span class="xsub">${esc(st.date)}</span></span>` +
-        `<span class="acts">${btn('apply', 'Apply', 'stashDo', a + ' data-do="apply"')}${btn('up', 'Pop', 'stashDo', a + ' data-do="pop"')}` +
-        `${btn('discard', armed ? 'Click again' : 'Drop', 'stashDo', a + ' data-do="drop"', armed ? 'danger' : '')}</span></div>`
+        `<span class="acts">${btn('apply', 'Apply / Pop Stash…', 'stashApplyMenu', a)}${btn('diff', 'Open All Changes', 'stashOpen', a)}${btn('compare', 'Compare with HEAD', 'stashCmpHead', a)}` +
+        `${btn('edit', 'Rename Stash…', 'stashRename', a)}${btn('discard', 'Drop Stash…', 'stashDropAsk', a)}</span></div>`
     }).join('')
   }
   setHTML($('stashes'), h)
@@ -1702,10 +1703,12 @@ async function openRemote(input) {
   } catch (e) { fail(e) }
 }
 
-function promptMenu(anchor, placeholder, submitLabel, onSubmit, allowEmpty) {
+function promptMenu(anchor, placeholder, submitLabel, onSubmit, allowEmpty, initial) {
   openMenu(anchor, `<input id="mi" placeholder="${esc(placeholder)}" />${mi(esc(submitLabel), 'submit')}`, (m) => {
     const input = m.querySelector('input')
+    if (initial) input.value = initial
     input.focus()
+    if (initial) input.select()
     const go = () => { const v = input.value.trim(); if (v || allowEmpty) { closeMenu(); onSubmit(v) } }
     input.addEventListener('keydown', (e) => { if (e.key === 'Enter') go(); if (e.key === 'Escape') closeMenu() })
     m.querySelector('[data-menu="submit"]').addEventListener('click', go)
@@ -2184,11 +2187,11 @@ const actions = {
     const input = el.dataset.path ? { hash: el.dataset.hash, path: el.dataset.path } : { hash: el.dataset.hash }
     run(() => req('scm.commitDiffOpen', input))
   },
-  stashDo(el) {
-    const index = Number(el.dataset.index), action = el.dataset.do
-    if (action === 'drop' && !arm('stash:' + index)) return
-    mutate('scm.stashApply', { index, action })
-  },
+  stashApplyMenu(el) { stashOps.apply(Number(el.dataset.index), el) },
+  stashOpen(el) { stashOps.open(Number(el.dataset.index)) },
+  stashCmpHead(el) { stashOps.cmpHead(Number(el.dataset.index)) },
+  stashRename(el) { stashOps.rename(Number(el.dataset.index), el) },
+  stashDropAsk(el) { stashOps.drop(Number(el.dataset.index), el) },
   reloadHistory() { loadHistory() },
   toggleView() {
     state.viewTree = !state.viewTree
@@ -2475,6 +2478,74 @@ document.addEventListener('contextmenu', (e) => {
     mi('Reveal in File Manager', 'fReveal', attr, letter === 'D', '', 'folder')
   if (untracked) h += '<div class="msep"></div>' + mi('Add to .gitignore', 'fIgnore', attr, false, '', 'minus')
   openMenu(at, h)
+})
+
+/* ---------- stashes: GitLens's stash actions, from its manifest (inline buttons and the context menu) ---------- */
+let stashSelected = null   // "Select for Compare": { hash, label }
+const stashOf = (index) => state.stashes.find((st) => st.index === index)
+const stashLabel = (index) => `stash@{${index}}`
+const stashOps = {
+  /** GitLens's single "Apply / Pop Stash…" step: one confirmation that says what each choice does. */
+  apply(index, anchor) {
+    const st = stashOf(index); if (!st) return
+    const a = `data-index="${index}"`
+    openMenu(anchor, `<div class="consent">${esc(stashLabel(index))}: ${esc(st.message)}</div>` +
+      mi('Apply Stash', 'stashRun', a + ' data-do="apply"', false, 'keeps the stash', 'apply') +
+      mi('Pop Stash', 'stashRun', a + ' data-do="pop"', false, 'deletes it after', 'up') + '<div class="msep"></div>' + mi('Cancel', 'noop'))
+  },
+  rename(index, anchor) {
+    const st = stashOf(index); if (!st) return
+    promptMenu(anchor, 'Stash message', 'Rename Stash', (message) => mutate('scm.stashRename', { index, message }), false, st.message)
+  },
+  drop(index, anchor) {
+    const st = stashOf(index); if (!st) return
+    confirmMenu(anchor, `Drop ${stashLabel(index)}: ${st.message}? It cannot be recovered.`, 'Drop Stash', () => mutate('scm.stashApply', { index, action: 'drop' }), true)
+  },
+  open(index) { run(() => req('scm.stashOpen', { index })) },
+  cmpHead(index) {
+    const st = stashOf(index); if (!st) return
+    run(() => req('scm.compareOpen', { from: 'HEAD', to: st.hash, fromLabel: 'HEAD', toLabel: stashLabel(index) }))
+  },
+  cmpWork(index) {
+    const st = stashOf(index); if (!st) return
+    run(() => req('scm.compareOpen', { from: st.hash, fromLabel: stashLabel(index), toLabel: 'Working Tree' }))
+  },
+  select(index) { const st = stashOf(index); if (st) { stashSelected = { hash: st.hash, label: stashLabel(index) }; toast('Selected ' + stashLabel(index) + ' for compare') } },
+  cmpSelected(index) {
+    const st = stashOf(index); if (!st || !stashSelected) return
+    const from = stashSelected
+    run(() => req('scm.compareOpen', { from: from.hash, to: st.hash, fromLabel: from.label, toLabel: stashLabel(index) }))
+  },
+  copySha(index) { const st = stashOf(index); if (st) copyText(st.hash, 'Stash SHA') },
+  copyMessage(index) { const st = stashOf(index); if (st) copyText(st.message, 'Stash message') },
+  async copyPatch(index) {
+    try { const { text, truncated } = await req('scm.stashPatch', { index }); await copyText(text, truncated ? 'Patch (truncated)' : 'Patch') } catch (e) { fail(e) }
+  }
+}
+Object.assign(menuActions, {
+  stashRun(el) { mutate('scm.stashApply', { index: Number(el.dataset.index), action: el.dataset.do }) },
+  stashOp(el) { stashOps[el.dataset.op](Number(el.dataset.index), stashCtx && stashCtx.anchor) }
+})
+let stashCtx = null
+document.addEventListener('contextmenu', (e) => {
+  const row = e.target.closest('.stashrow[data-index]')
+  if (!row) return
+  e.preventDefault()
+  const index = Number(row.dataset.index)
+  const at = { getBoundingClientRect: () => ({ left: e.clientX, right: e.clientX, top: e.clientY, bottom: e.clientY }) }
+  stashCtx = { anchor: at }
+  const a = (op) => `data-index="${index}" data-op="${op}"`
+  const st = stashOf(index)
+  const canCmp = !!stashSelected && !!st && stashSelected.hash !== st.hash
+  const off = state.busy
+  menuNav = null
+  openMenu(at,
+    mi('Apply / Pop Stash…', 'stashOp', a('apply'), off, '', 'apply') + mi('Rename Stash…', 'stashOp', a('rename'), off, '', 'edit') + mi('Drop Stash…', 'stashOp', a('drop'), off, '', 'discard') + '<div class="msep"></div>' +
+    mi('Inspect Details', 'stashOp', a('open'), false, '', 'eye') + mi('Open All Changes', 'stashOp', a('open'), false, '', 'diff') + '<div class="msep"></div>' +
+    mi('Compare to/from HEAD', 'stashOp', a('cmpHead'), false, '', 'compare') + mi('Compare Working Tree to Here', 'stashOp', a('cmpWork'), false, '', 'compare') +
+    (canCmp ? mi('Compare with Selected', 'stashOp', a('cmpSelected'), false, stashSelected.label, 'compare') : '') +
+    mi('Select for Compare', 'stashOp', a('select'), false, '', 'check') + '<div class="msep"></div>' +
+    mi('Copy SHA', 'stashOp', a('copySha'), false, '', 'copy') + mi('Copy Message', 'stashOp', a('copyMessage'), false, '', 'copy') + mi('Copy Changes (Patch)', 'stashOp', a('copyPatch'), false, '', 'copy'))
 })
 
 // Right-clicking a commit: GitLens's commit menu (its package manifest lists these groups, in this order).

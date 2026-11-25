@@ -419,3 +419,51 @@ test('opens a stash in the commit viewer through a stub', async () => {
     rmSync(root, { recursive: true, force: true })
   }
 })
+
+test('renames a stash, copies its patch and compares it with HEAD and the working tree', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'scm-stashops-'))
+  const dir = join(root, 'app')
+  try {
+    sh(root, 'init', '-q', '-b', 'main', dir)
+    for (const [k, v] of [['user.email', 't@x.io'], ['user.name', 'T']]) sh(dir, 'config', k, v)
+    writeFileSync(join(dir, 'a.txt'), 'one\n'); sh(dir, 'add', '.'); sh(dir, 'commit', '-q', '-m', 'base')
+    writeFileSync(join(dir, 'a.txt'), 'first\n'); sh(dir, 'stash', 'push', '-q', '-m', 'older')
+    writeFileSync(join(dir, 'a.txt'), 'second\n'); sh(dir, 'stash', 'push', '-q', '-m', 'newer')
+    const host = mockHost({ results: { 'workspace.list': { workspaces: [{ id: 'w1', kind: 'worktree', name: 'x', path: dir, branch: 'main', hostId: null }], truncated: false }, 'editor.open': { opened: true } } })
+    const worker = await mountWorker(main, { host })
+    const w = { workspaceId: 'w1' }
+
+    // Rename the older stash (index 1): it comes back on top with the new message and the same content.
+    const before = (await worker.request('scm.stashes', w)).stashes
+    assert.deepEqual(before.map((s) => s.message), ['newer', 'older'])
+    assert.ok(before.every((s) => /^[0-9a-f]{40}$/.test(s.hash)))
+    await worker.request('scm.stashRename', { ...w, index: 1, message: 'renamed: with colon' })
+    const after = (await worker.request('scm.stashes', w)).stashes
+    assert.deepEqual(after.map((s) => s.message), ['renamed: with colon', 'newer'])
+    assert.equal(after[0].hash, before[1].hash, 'the renamed stash is the same commit')
+    await assert.rejects(worker.request('scm.stashRename', { ...w, index: 0, message: '  ' }))
+    await assert.rejects(worker.request('scm.stashRename', { ...w, index: 9, message: 'x' }))
+
+    const patch = await worker.request('scm.stashPatch', { ...w, index: 0 })
+    assert.ok(patch.text.includes('-one') && patch.text.includes('+first'))
+
+    // Compare the stash with HEAD, and with the working tree (clean: a.txt is back to "one").
+    const head = sh(dir, 'rev-parse', 'HEAD').trim()
+    const files = await worker.request('scm.compareFiles', { ...w, from: head, to: after[0].hash })
+    assert.deepEqual(files.files.map((f) => f.path), ['a.txt'])
+    const diff = await worker.request('scm.compareFileDiff', { ...w, from: head, to: after[0].hash, path: 'a.txt' })
+    assert.ok(diff.text.includes('+first'))
+    const work = await worker.request('scm.compareFileDiff', { ...w, from: after[0].hash, path: 'a.txt' })
+    assert.ok(work.text.includes('-first') && work.text.includes('+one'), 'no `to` means the working tree')
+
+    await worker.request('scm.compareOpen', { ...w, from: 'HEAD', to: after[0].hash, fromLabel: 'HEAD', toLabel: 'stash@{0}' })
+    const [open] = host.callsOf('editor.open') as { path: string }[]
+    const stub = JSON.parse(readFileSync(join(dir, '.git', 'orca-scm', open!.path.split('/').pop()!), 'utf8'))
+    assert.deepEqual([stub.kind, stub.from, stub.to], ['compare', head, after[0].hash], 'HEAD is saved as a full hash')
+    await assert.rejects(worker.request('scm.compareOpen', { ...w, from: '--output=x', fromLabel: 'a', toLabel: 'b' }))
+    await assert.rejects(worker.request('scm.compareFiles', { ...w, from: 'HEAD' }))
+    await worker.deactivate()
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})

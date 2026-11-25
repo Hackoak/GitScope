@@ -264,7 +264,7 @@ const state = Object.assign({ stub: null, info: null, pr: null, prDiffs: null, f
 
 function request(name, input) {
   // A commit stub names a commit; a pull request stub names a PR number. The worker validates either one again.
-  const subject = state.stub.kind === 'pr' ? { number: state.stub.number } : state.stub.kind === 'work' ? { staged: !!state.stub.staged } : state.stub.kind === 'range' ? (state.stub.head ? { base: state.stub.base, head: state.stub.head } : { base: state.stub.base }) : { hash: state.stub.hash }
+  const subject = state.stub.kind === 'pr' ? { number: state.stub.number } : state.stub.kind === 'work' ? { staged: !!state.stub.staged } : state.stub.kind === 'compare' ? (state.stub.to ? { from: state.stub.from, to: state.stub.to } : { from: state.stub.from }) : state.stub.kind === 'range' ? (state.stub.head ? { base: state.stub.base, head: state.stub.head } : { base: state.stub.base }) : { hash: state.stub.hash }
   return orca.plugin.request(name, Object.assign({ workspaceId: state.stub.workspaceId }, subject, input || {}))
 }
 
@@ -816,7 +816,7 @@ async function loadFile(i) {
       state.files[i].added = lines.filter((l) => l.startsWith('+') && !l.startsWith('+++')).length
       state.files[i].removed = lines.filter((l) => l.startsWith('-') && !l.startsWith('---')).length
       state.files[i].status = /^new file mode/m.test(d.text) || /^--- \/dev\/null/m.test(d.text) ? 'A' : /^deleted file mode/m.test(d.text) ? 'D' : 'M'
-    } else state.diffs[i] = await request(state.stub.kind === 'range' ? 'scm.rangeFileDiff' : 'scm.commitFileDiff', { path: state.files[i].path })
+    } else state.diffs[i] = await request(state.stub.kind === 'compare' ? 'scm.compareFileDiff' : state.stub.kind === 'range' ? 'scm.rangeFileDiff' : 'scm.commitFileDiff', { path: state.files[i].path })
   }
   catch (e) { state.diffs[i] = { error: (e && e.message) || String(e) } }
   if (token === state.token) render()
@@ -903,11 +903,12 @@ async function show(stub) {
       loadPhotos()
       return
     }
-    const range = stub.kind === 'range', work = stub.kind === 'work'
+    const range = stub.kind === 'range', cmp = stub.kind === 'compare', work = stub.kind === 'work'
     const [info, { files }] = await Promise.all([
       work ? { subject: stub.path.split('/').pop(), message: '', author: '', timestamp: 0, short: '', parents: [], label: stub.staged ? 'Staged changes' : 'Changes in the working tree', dir: stub.path, work: true }
+        : cmp ? { subject: `${stub.fromLabel || stub.from.slice(0, 7)} compared with ${stub.toLabel || (stub.to ? stub.to.slice(0, 7) : 'the working tree')}`, message: '', author: '', timestamp: 0, short: '', parents: [] }
         : range ? { subject: `Changes compared with ${stub.base}${stub.head ? ' from ' + stub.head : ''}`, message: '', author: '', timestamp: 0, short: '', parents: [] } : request('scm.commitInfo'),
-      work ? { files: [{ path: stub.path, status: 'M' }] } : request(range ? 'scm.rangeFiles' : 'scm.commitFiles')
+      work ? { files: [{ path: stub.path, status: 'M' }] } : request(cmp ? 'scm.compareFiles' : range ? 'scm.rangeFiles' : 'scm.commitFiles')
     ])
     if (token !== state.token) return
     state.info = info; state.files = files
@@ -1144,6 +1145,7 @@ function parseStub(text) {
     if (!stub || stub.v !== 1 || typeof stub.workspaceId !== 'string') return null
     if (stub.kind === 'pr') return Number.isInteger(stub.number) && stub.number > 0 ? stub : null
     if (stub.kind === 'work') return typeof stub.path === 'string' && stub.path.length > 0 && stub.path.length < 1024 && !stub.path.startsWith('-') ? stub : null
+    if (stub.kind === 'compare') return /^[0-9a-f]{40}$/i.test(stub.from) && (stub.to == null || /^[0-9a-f]{40}$/i.test(stub.to)) ? stub : null
     if (stub.kind === 'range') return typeof stub.base === 'string' && /^[\w][\w./-]*$/.test(stub.base) && !stub.base.includes('..') && (stub.head == null || (typeof stub.head === 'string' && /^[\w][\w./-]*$/.test(stub.head) && !stub.head.includes('..'))) ? stub : null
     if (/^[0-9a-f]{7,40}$/i.test(stub.hash)) return stub
   } catch (e) { /* falls through to the message below */ }

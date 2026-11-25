@@ -138,6 +138,23 @@ const stub = (path) => JSON.stringify({ v: 1, workspaceId: 'w1', hash: HASH, pat
   check(t.d.querySelector('.note.err') !== null, 'a path that looks like an option is refused')
 }
 
+// ---- comparing a stash with HEAD or the working tree ----
+{
+  const A = 'c'.repeat(40), B = 'd'.repeat(40)
+  const t = mount({ extra: {
+    'scm.compareFiles': () => ({ files: [{ path: 'a.ts', status: 'M', added: 1, removed: 1 }] }),
+    'scm.compareFileDiff': () => ({ text: diffText, truncated: false })
+  } })
+  await t.open(JSON.stringify({ v: 1, workspaceId: 'w1', kind: 'compare', from: A, to: B, fromLabel: 'HEAD', toLabel: 'stash@{0}' }))
+  check(t.d.querySelector('.subject').textContent === 'HEAD compared with stash@{0}', 'the title names both sides: ' + t.d.querySelector('.subject')?.textContent)
+  check(t.calls.some(([n, i]) => n === 'scm.compareFiles' && i.from === A && i.to === B) && t.calls.some(([n, i]) => n === 'scm.compareFileDiff' && i.path === 'a.ts' && i.from === A && i.to === B), 'files and diffs are read from the two commits')
+  const w2 = mount({ extra: { 'scm.compareFiles': () => ({ files: [] }) } })
+  await w2.open(JSON.stringify({ v: 1, workspaceId: 'w1', kind: 'compare', from: A, to: null, fromLabel: 'stash@{0}', toLabel: 'Working Tree' }))
+  check(w2.calls.some(([n, i]) => n === 'scm.compareFiles' && i.from === A && !('to' in i)), 'no second commit means the working tree (the request leaves `to` out)')
+  await w2.open(JSON.stringify({ v: 1, workspaceId: 'w1', kind: 'compare', from: '--output=x', to: null }))
+  check(w2.d.querySelector('.note.err') !== null, 'a compare stub with a non-hash side is refused')
+}
+
 // ---- staging a hunk or chosen lines from the working-tree diff ----
 {
   const text = diffText.replace('\\ No newline at end of file\n', '')

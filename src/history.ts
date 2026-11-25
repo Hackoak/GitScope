@@ -8,7 +8,7 @@ const RECORD = '\x1e'
 /** Pass to `git log --format=`; `parseLog` reads exactly this shape. */
 export const LOG_FORMAT = ['%H', '%h', '%an', '%ar', '%D', '%P', '%s'].join('%x1f') + '%x1e'
 /** Pass to `git stash list --format=`; `parseStashes` reads exactly this shape. */
-export const STASH_FORMAT = ['%gd', '%gs', '%cr'].join('%x1f') + '%x1e'
+export const STASH_FORMAT = ['%gd', '%gs', '%cr', '%H'].join('%x1f') + '%x1e'
 
 export function parseLog(raw: string): ScmCommit[] {
   return raw
@@ -35,11 +35,12 @@ export function parseStashes(raw: string): ScmStash[] {
     .map((record) => record.replace(/^\n/, ''))
     .filter((record) => record !== '')
     .map((record) => {
-      const [ref, subject, date] = record.split(FIELD)
+      const [ref, subject, date, hash] = record.split(FIELD)
       // `ref` is `stash@{3}`; `subject` is `On main: my note` or `WIP on main: abc1234 msg`.
       const index = Number(/\{(\d+)\}/.exec(ref)?.[1] ?? 0)
-      const colon = subject.indexOf(': ')
-      return { index, message: colon === -1 ? subject : subject.slice(colon + 2), date }
+      // Git writes `On <branch>: ` or `WIP on <branch>: <sha> ` in front; a colon inside the message itself is the user's.
+      const prefix = /^(?:WIP on|On) [^:]*: /.exec(subject)
+      return { index, message: prefix ? subject.slice(prefix[0].length) : subject, date, hash: hash ?? '' }
     })
 }
 

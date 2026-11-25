@@ -22,9 +22,10 @@ test('parses log records with refs and stash list rows', () => {
   assert.deepEqual(log[1].refs, [])
 
   const stashes = parseStashes(
-    'stash@{0}\x1fOn main: wip login\x1f5 minutes ago\x1e\nstash@{1}\x1fWIP on main: abc1234 msg\x1f1 day ago\x1e\n'
+    `stash@{0}\x1fOn main: wip: login\x1f5 minutes ago\x1f${'a'.repeat(40)}\x1e\nstash@{1}\x1fWIP on main: abc1234 msg\x1f1 day ago\x1f${'b'.repeat(40)}\x1e\n`
   )
-  assert.deepEqual(stashes.map((s) => [s.index, s.message]), [[0, 'wip login'], [1, 'abc1234 msg']])
+  assert.deepEqual(stashes.map((s) => [s.index, s.message]), [[0, 'wip: login'], [1, 'abc1234 msg']])
+  assert.deepEqual(stashes.map((s) => s.hash), ['a'.repeat(40), 'b'.repeat(40)])
 })
 
 test('refuses commit ids and stash indexes that are not plain', () => {
