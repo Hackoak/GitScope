@@ -76,11 +76,14 @@
   col.no { width: 48px; }
   /* Line and hunk staging (working-tree diffs only). */
   tr.hunk td { position: relative; }
-  .hacts { float: right; display: inline-flex; gap: 6px; }
-  .hacts button { font: 11px var(--orca-font-sans, system-ui, sans-serif); color: var(--orca-foreground); padding: 0 8px; line-height: 18px; border: 1px solid var(--line); border-radius: 4px; background: var(--orca-background); }
-  .hacts button:hover { background: var(--hover); }
-  .hacts button.warn { color: var(--del); } .hacts button.sure { background: var(--del); color: #fff; border-color: var(--del); }
-  tr.hunk .hacts { visibility: hidden; } tr.hunk:hover .hacts, tr.hunk .hacts:focus-within, tr.hunk .hacts.on { visibility: visible; }
+  /* VS Code's centre gutter: one column between the panes holds the Revert and Stage buttons of each change block. */
+  td.mid { position: relative; padding: 0; background: var(--orca-background); }
+  col.mid { width: 28px; }
+  .blk { position: absolute; top: 1px; left: 3px; width: 22px; display: flex; flex-direction: column; gap: 1px; z-index: 1; }
+  .blk button { height: 20px; display: flex; align-items: center; justify-content: center; border-radius: 4px; color: var(--orca-foreground); opacity: .75; background: var(--orca-background); }
+  .blk button:hover { opacity: 1; background: var(--hover); }
+  .blk button svg { width: 14px; height: 14px; stroke-width: 1.6; }
+  .blk button.sure { background: var(--del); color: #fff; opacity: 1; }
   table.diff.pick td.no { cursor: pointer; }
   .cmenu { position: fixed; z-index: 50; min-width: 210px; padding: 4px; background: var(--orca-popover, var(--orca-background)); color: var(--orca-foreground);
            border: 1px solid var(--line); border-radius: 6px; box-shadow: 0 6px 24px rgba(0,0,0,.35); font-size: 12px; }
@@ -88,7 +91,7 @@
   .cmenu button:hover:not([disabled]) { background: var(--hover); }
   .cmenu button[disabled] { opacity: .45; cursor: default; }
   .cmenu button.warn { color: var(--del); } .cmenu hr { border: 0; border-top: 1px solid var(--line); margin: 4px 0; }
-  .split td.no + td.code + td.no { border-left: 1px solid var(--line); }
+  .split td.mid { border-left: 1px solid var(--line); border-right: 1px solid var(--line); }
 
   /* ---- pull request page ---- */
   .titlerow { display: flex; align-items: center; gap: 8px; }
@@ -269,16 +272,18 @@ function request(name, input) {
 /** Splits a unified diff into hunks of { t: ' ' | '+' | '-' | '\\', text, o, n } with line numbers on each side. */
 function parseDiff(text) {
   const hunks = []
-  let hunk = null, o = 0, n = 0
+  let hunk = null, o = 0, n = 0, b = 0, inBlock = false
   for (const line of text.split('\n')) {
     const m = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@(.*)$/.exec(line)
-    if (m) { hunk = { header: line, lines: [] }; hunks.push(hunk); o = Number(m[1]); n = Number(m[2]); continue }
+    if (m) { hunk = { header: line, lines: [] }; hunks.push(hunk); o = Number(m[1]); n = Number(m[2]); inBlock = false; continue }
     if (!hunk || line === '' ) continue
     const t = line[0], body = line.slice(1)
     // `k` is the line's index inside its hunk, the same index the worker's hunk lines use.
     const k = hunk.lines.length
-    if (t === '+') hunk.lines.push({ t, text: body, n: n++, k })
-    else if (t === '-') hunk.lines.push({ t, text: body, o: o++, k })
+    // `b` numbers each run of changed lines inside the hunk: that run is one "block", what VS Code stages in one click.
+    if (t === '+' || t === '-') { if (!inBlock) { b++; inBlock = true } } else if (t === ' ') inBlock = false
+    if (t === '+') hunk.lines.push({ t, text: body, n: n++, k, b })
+    else if (t === '-') hunk.lines.push({ t, text: body, o: o++, k, b })
     else if (t === ' ') hunk.lines.push({ t, text: body, o: o++, n: n++, k })
     else if (t === '\\') hunk.lines.push({ t, text: line, k })
   }
@@ -316,12 +321,19 @@ function stageControls(i) {
   return state.stub.kind === 'work' && h ? { i, staged: !!state.stub.staged, ids: h.map((x) => x.id) } : null
 }
 
-function hunkButtons(ctl, h) {
-  const key = ctl.i + ':' + h
-  if (ctl.staged) return `<span class="hacts"><button data-hact="unstage" data-i="${ctl.i}" data-h="${h}" title="Unstage this change">Unstage Hunk</button></span>`
-  const ask = state.discardAsk === key
-  return `<span class="hacts ${ask ? 'on' : ''}"><button data-hact="stage" data-i="${ctl.i}" data-h="${h}" title="Stage this change">Stage Hunk</button>` +
-    `<button class="warn ${ask ? 'sure' : ''}" data-hact="discard" data-i="${ctl.i}" data-h="${h}" title="Revert this change in the working tree">${ask ? 'Click again to discard' : 'Revert Hunk'}</button></span>`
+const ICON = {
+  stage: '<svg viewBox="0 0 16 16"><path d="M8 3v10M3 8h10"/></svg>',
+  unstage: '<svg viewBox="0 0 16 16"><path d="M3 8h10"/></svg>',
+  discard: '<svg viewBox="0 0 16 16"><path d="M2.5 8h10M9 4.5L12.5 8 9 11.5"/></svg>'
+}
+
+/** The two small buttons VS Code draws in the gutter beside a change block: ➜ reverts it, + stages it (− unstages when staged). */
+function blockButtons(ctl, h, blk, lines) {
+  const base = ` data-i="${ctl.i}" data-h="${h}" data-b="${blk}" data-l="${lines.join(',')}"`
+  if (ctl.staged) return `<span class="blk"><button data-bact="unstage"${base} title="Unstage Block" aria-label="Unstage Block">${ICON.unstage}</button></span>`
+  const ask = state.discardAsk === `${ctl.i}:${h}:${blk}`
+  return `<span class="blk"><button data-bact="discard" class="${ask ? 'sure' : ''}"${base} title="${ask ? 'Click again to revert this block' : 'Revert Block'}" aria-label="Revert Block">${ICON.discard}</button>` +
+    `<button data-bact="stage"${base} title="Stage Block" aria-label="Stage Block">${ICON.stage}</button></span>`
 }
 
 function tableHTML(text, ctl) {
@@ -330,30 +342,41 @@ function tableHTML(text, ctl) {
   const split = state.mode === 'split'
   // Explicit column widths: with `table-layout: fixed` the first row sizes the columns, and the first row
   // here is a full-width hunk header, which would otherwise split the width into four equal parts.
-  const cols = split ? '<col class="no"><col><col class="no"><col>' : '<col class="no"><col class="no"><col>'
+  const mid = ctl ? '<col class="mid">' : ''
+  const cols = split ? `<col class="no"><col>${mid}<col class="no"><col>` : `${mid}<col class="no"><col class="no"><col>`
+  const span = (split ? 4 : 3) + (ctl ? 1 : 0)
   let out = `<div class="scroll"><table class="diff ${split ? 'split' : 'inline'} ${ctl ? 'pick' : ''}"><colgroup>${cols}</colgroup>`
   for (const [h, hunk] of hunks.entries()) {
     // Rows of a changed line carry where they sit, so a selection can be turned back into hunk lines.
     const at = (ks) => { const k = ks.filter((x) => x !== undefined); return ctl && k.length ? ` data-i="${ctl.i}" data-h="${h}" data-l="${k.join(',')}"` : '' }
-    out += `<tr class="hunk"><td colspan="${split ? 4 : 3}">${ctl ? hunkButtons(ctl, h) : ''}${esc(hunk.header)}</td></tr>`
+    out += `<tr class="hunk"><td colspan="${span}">${esc(hunk.header)}</td></tr>`
+    // The first row of each block carries its buttons; the lines of the whole block are what they act on.
+    const seen = new Set()
+    const midCell = (...ls) => {
+      if (!ctl) return ''
+      const first = ls.find((l) => l && l.b && !seen.has(l.b))
+      if (!first) return '<td class="mid"></td>'
+      seen.add(first.b)
+      return `<td class="mid">${blockButtons(ctl, h, first.b, hunk.lines.filter((l) => l.b === first.b).map((l) => l.k))}</td>`
+    }
     if (split) {
       for (const row of splitRows(hunk.lines)) {
-        if (row.meta) { out += `<tr class="meta"><td colspan="4">${esc(row.meta)}</td></tr>`; continue }
+        if (row.meta) { out += `<tr class="meta"><td colspan="${span}">${esc(row.meta)}</td></tr>`; continue }
         const { left, right } = row
         const paired = left && right && left.t === '-' && right.t === '+'
         const hl = paired ? intraLine(left.text, right.text) : null
         const ctx = left && left.t === ' '
         out += `<tr${at([left && left.t === '-' ? left.k : undefined, right && right.t === '+' ? right.k : undefined])}>` +
           `<td class="no ${ctx ? '' : left ? 'del' : 'empty'}">${left ? left.o : ''}</td>` +
-          `<td class="code ${ctx ? '' : left ? 'del' : 'empty'}">${left ? (hl ? hl.left : esc(left.text)) : ''}</td>` +
+          `<td class="code ${ctx ? '' : left ? 'del' : 'empty'}">${left ? (hl ? hl.left : esc(left.text)) : ''}</td>` + midCell(left && left.t === '-' ? left : null, right && right.t === '+' ? right : null) +
           `<td class="no ${ctx ? '' : right ? 'add' : 'empty'}">${right ? right.n : ''}</td>` +
           `<td class="code ${ctx ? '' : right ? 'add' : 'empty'}">${right ? (hl ? hl.right : esc(right.text)) : ''}</td></tr>`
       }
     } else {
       for (const l of hunk.lines) {
-        if (l.t === '\\') { out += `<tr class="meta"><td colspan="3">${esc(l.text)}</td></tr>`; continue }
+        if (l.t === '\\') { out += `<tr class="meta"><td colspan="${span}">${esc(l.text)}</td></tr>`; continue }
         const cls = l.t === '+' ? 'add' : l.t === '-' ? 'del' : ''
-        out += `<tr${at([l.t === ' ' ? undefined : l.k])}><td class="no ${cls}">${l.o ?? ''}</td><td class="no ${cls}">${l.n ?? ''}</td><td class="code ${cls}">${esc(l.text)}</td></tr>`
+        out += `<tr${at([l.t === ' ' ? undefined : l.k])}>${midCell(l.t === ' ' ? null : l)}<td class="no ${cls}">${l.o ?? ''}</td><td class="no ${cls}">${l.n ?? ''}</td><td class="code ${cls}">${esc(l.text)}</td></tr>`
       }
     }
   }
@@ -971,13 +994,15 @@ document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { closeMen
 window.addEventListener('blur', closeMenu)
 
 document.addEventListener('click', async (e) => {
-  const hact = e.target.closest('[data-hact]')
-  if (hact) {
-    const i = Number(hact.dataset.i), h = Number(hact.dataset.h), action = hact.dataset.hact
+  const bact = e.target.closest('[data-bact]')
+  if (bact) {
+    const i = Number(bact.dataset.i), h = Number(bact.dataset.h), action = bact.dataset.bact
     const hunk = state.hunks[i] && state.hunks[i][h]
     if (!hunk) return
-    if (action === 'discard' && state.discardAsk !== i + ':' + h) { state.discardAsk = i + ':' + h; render(); return }
-    await applyEdits(i, action, [{ id: hunk.id }])
+    const key = `${i}:${h}:${bact.dataset.b}`
+    // Reverting throws work away and git cannot undo it, so it takes a second click (VS Code has the editor's undo instead).
+    if (action === 'discard' && state.discardAsk !== key) { state.discardAsk = key; render(); return }
+    await applyEdits(i, action, [{ id: hunk.id, lines: bact.dataset.l.split(',').map(Number) }])
     return
   }
   const gutter = e.target.closest('table.diff.pick td.no')
