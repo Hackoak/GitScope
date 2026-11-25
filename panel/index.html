@@ -354,15 +354,24 @@
   :focus-visible { outline: 2px solid var(--orca-ring); outline-offset: 1px; border-radius: var(--r-sm); }
   input[type=checkbox] { accent-color: var(--orca-primary); }
 
-  /* Headers: sentence case, quiet, with room to breathe. */
-  .sec-h { height: 30px; margin: 2px 6px 0; padding: 0 4px 0 2px; border-radius: var(--r-sm); font-weight: 600; font-size: 12.5px; }
-  .sec-h .title { letter-spacing: 0; }
-  .grp-h { text-transform: none; letter-spacing: 0; font-size: 12px; font-weight: 500; color: var(--dim); }
-  .oh { height: 30px; margin: 2px 6px 0; padding: 0 4px 0 2px; border-radius: var(--r-sm); text-transform: none; letter-spacing: 0; font-size: 12.5px; font-weight: 600; }
+  /* Section titles copied from Orca's own Source Control and Git History headers (the app's classes are
+     `text-[11px] font-semibold uppercase tracking-wider text-foreground/70`, a 12px chevron, a 10px tabular count):
+     the same size, case, tracking and 70% text colour, brightening to full strength on hover. */
+  :root { --title: color-mix(in srgb, var(--orca-foreground) 70%, transparent); }
+  .sec-h, .grp-h, .oh { height: 28px; margin: 0 6px; padding: 0 4px 0 2px; gap: 4px; border-radius: var(--r-sm);
+                         font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .05em; color: var(--title); }
+  .grp-h { padding-left: 22px; }
+  .sec-h:hover, .grp-h:hover, .oh:hover { color: var(--orca-foreground); }
+  .sec-h > svg, .oh > svg { width: 12px; height: 12px; }
+  .sec-h .title { letter-spacing: .05em; }
+  .sec-h .pill, .grp-h .count, .oh .ocount, .grp-h .pill { background: transparent; color: inherit; min-width: 0; padding: 0 2px; border-radius: 0;
+                                                    font-size: 10px; font-weight: 500; line-height: 1; letter-spacing: 0; font-variant-numeric: tabular-nums; }
   #bottom { border-top: 1px solid var(--line); padding-top: 4px; }
   #top section + section { margin-top: 2px; }
 
   /* Rows: inset, rounded hover. */
+  /* Orca lists its files and commits at `text-xs` (12px), with the repository name at 13px semibold. */
+  .row, .xrow, .crow, .cfile { font-size: 12px; } .repo-row { font-size: 13px; }
   .row, .xrow, .crow, .cfile, .copen, .rhead { margin-inline: 6px; border-radius: var(--r-sm); }
   .crow { width: calc(100% - 12px); } .cfile, .copen { width: calc(100% - 12px); }
   .row { min-height: var(--row-h); }
@@ -1835,6 +1844,14 @@ function commitMenu(anchor) {
 }
 
 /* ---------- actions ---------- */
+/** Puts a message in the commit box and keeps it as the draft. `overwrite` replaces what is typed, as VS Code does after Undo Commit. */
+function fillMessage(text, overwrite) {
+  const ta = $('msg')
+  if (!ta || !text) return false
+  if (ta.value.trim() && !overwrite) return false
+  ta.value = text; autoGrow(ta); saveMessage(); render()
+  return true
+}
 function msgValue() { return $('msg').value.trim() }
 function saveMessage() { if (state.ws) orca.storage.set(WS_KEY + state.ws.workspaceId, $('msg').value).catch(() => {}) }
 function autoGrow(ta) { ta.style.height = 'auto'; ta.style.height = Math.max(54, Math.min(ta.scrollHeight, 160)) + 'px' }
@@ -2023,10 +2040,9 @@ const actions = {
       state.pending = null; state.wtAt = 0
       applyStatus(r.status)
       await loadExtras()
-      const ta = $('msg')
-      // Put the message back as VS Code does, but never over something the person has already typed.
-      if (!ta.value.trim()) { ta.value = r.message; autoGrow(ta); saveMessage() }
-      toast('Commit undone. Its changes are staged again.')
+      // VS Code's Undo Commit sets the box to the undone commit's message, replacing whatever was there.
+      fillMessage(r.message, true)
+      toast('Commit undone. Its changes are staged again and its message is in the box.')
     })
   },
   // Photos mean contacting Gravatar/GitHub with a hash of each author's email, so the first yes is asked for.
@@ -2350,8 +2366,8 @@ const menuActions = {
     const mode = el.dataset.mode
     promptMenu(repoMenuAnchor || document.body, 'Stash message (optional)', mode === 'staged' ? 'Stash staged changes' : mode === 'untracked' ? 'Stash, untracked files included' : 'Stash', (message) => mutate('scm.stashPush', { message, mode }), true)
   },
-  stashApplyLatest() { mutate('scm.stashApply', { index: 0, action: 'apply' }) },
-  stashPopLatest() { mutate('scm.stashApply', { index: 0, action: 'pop' }) },
+  stashApplyLatest() { stashApplyDo(0, 'apply') },
+  stashPopLatest() { stashApplyDo(0, 'pop') },
   stashDropLatest() { mutate('scm.stashApply', { index: 0, action: 'drop' }) },
   stashPick(el) {
     const what = el.dataset.do, anchor = repoMenuAnchor || document.body
@@ -2361,7 +2377,7 @@ const menuActions = {
       const index = byLabel.get(name)
       if (what === 'view') run(() => req('scm.stashOpen', { index }))
       else if (what === 'drop') confirmMenu(anchor, `Drop ${name}? It cannot be recovered.`, 'Drop', () => mutate('scm.stashApply', { index, action: 'drop' }), true)
-      else mutate('scm.stashApply', { index, action: what })
+      else stashApplyDo(index, what)
     }, 'No stashes')
   },
   stashDropAll() { confirmMenu(repoMenuAnchor || document.body, `Drop all ${state.stashes.length} stashes? They cannot be recovered.`, 'Drop all', () => mutate('scm.stashApply', { index: 0, action: 'clear' }), true) },
@@ -2480,6 +2496,13 @@ document.addEventListener('contextmenu', (e) => {
   openMenu(at, h)
 })
 
+/** Apply or pop a stash, then draft its message into the commit box (only when the box is empty, so a typed message is never lost). */
+function stashApplyDo(index, action) {
+  const st = state.stashes.find((x) => x.index === index)
+  const message = st ? st.message : ''
+  return mutate('scm.stashApply', { index, action }, () => { if (fillMessage(message, false)) toast('Stash message added to the commit box.') })
+}
+
 /* ---------- stashes: GitLens's stash actions, from its manifest (inline buttons and the context menu) ---------- */
 let stashSelected = null   // "Select for Compare": { hash, label }
 const stashOf = (index) => state.stashes.find((st) => st.index === index)
@@ -2523,7 +2546,7 @@ const stashOps = {
   }
 }
 Object.assign(menuActions, {
-  stashRun(el) { mutate('scm.stashApply', { index: Number(el.dataset.index), action: el.dataset.do }) },
+  stashRun(el) { stashApplyDo(Number(el.dataset.index), el.dataset.do) },
   stashOp(el) { stashOps[el.dataset.op](Number(el.dataset.index), stashCtx && stashCtx.anchor) }
 })
 let stashCtx = null
