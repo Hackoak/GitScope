@@ -138,6 +138,66 @@ const stub = (path) => JSON.stringify({ v: 1, workspaceId: 'w1', hash: HASH, pat
   check(t.d.querySelector('.note.err') !== null, 'a path that looks like an option is refused')
 }
 
+// ---- staging a hunk or chosen lines from the working-tree diff ----
+{
+  const text = diffText.replace('\\ No newline at end of file\n', '')
+  const hunkList = [{ id: 'h1', header: '@@ -10,5 +10,6 @@ function f()', lines: [] }]
+  const applied = []
+  const t = mount({ extra: {
+    'scm.diff': () => ({ text, truncated: false }),
+    'scm.hunks': () => ({ hunks: hunkList }),
+    'scm.hunkApply': (i) => { applied.push(i); return {} }
+  } })
+  await t.open(JSON.stringify({ v: 1, workspaceId: 'w1', kind: 'work', path: 'src/a.ts', staged: false }))
+  const { d, w } = t
+  const buttons = [...d.querySelectorAll('tr.hunk .hacts button')].map((b) => b.textContent)
+  check(buttons.join('|') === 'Stage Hunk|Revert Hunk', 'an unstaged hunk offers Stage and Revert: ' + buttons)
+  await t.click('[data-hact="stage"]')
+  check(applied.length === 1 && applied[0].action === 'stage' && applied[0].path === 'src/a.ts' && applied[0].staged === false && applied[0].edits[0].id === 'h1' && applied[0].edits[0].lines === undefined, 'Stage Hunk stages the whole hunk by id')
+  check(t.calls.filter(([n]) => n === 'scm.diff').length === 2, 'the diff is read again afterwards')
+  await t.click('[data-hact="discard"]')
+  check(applied.length === 1 && d.querySelector('[data-hact="discard"]').textContent.includes('again'), 'Revert Hunk asks for a second click')
+  await t.click('[data-hact="discard"]')
+  check(applied.length === 2 && applied[1].action === 'discard', 'the second click reverts')
+
+  // Select one added line by its number, then right-click.
+  const rows = [...d.querySelectorAll('table.diff tr[data-l]')]
+  check(rows.map((r) => r.dataset.l).join('|') === '1,2|3', 'only changed rows carry line indexes (the pair, then the extra add): ' + rows.map((r) => r.dataset.l))
+  await t.click('table.diff tr[data-l="3"] td.no')
+  const menuAt = async () => { d.querySelector('table.diff tr[data-l="3"] td.code').dispatchEvent(new w.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 20, clientY: 20 })); await tick() }
+  await menuAt()
+  const labels = [...d.querySelectorAll('#cmenu button')].map((b) => b.textContent)
+  check(labels.join('|') === 'Stage Selected Lines|Revert Selected Lines|Copy|Select All', 'right-click menu: ' + labels)
+  d.querySelector('[data-cm="stage"]').dispatchEvent(new w.MouseEvent('click', { bubbles: true })); await tick(); await tick()
+  const last = applied[applied.length - 1]
+  check(last.action === 'stage' && JSON.stringify(last.edits) === '[{"id":"h1","lines":[3]}]' && d.getElementById('cmenu') === null, 'Stage Selected Lines sends just that line: ' + JSON.stringify(last))
+  // A selection that spans the pair and the extra line sends all three indexes, sorted.
+  const r = d.createRange(); r.setStartBefore(d.querySelector('tr[data-l="1,2"]')); r.setEndAfter(d.querySelector('tr[data-l="3"]'))
+  w.getSelection().removeAllRanges(); w.getSelection().addRange(r)
+  await menuAt()
+  d.querySelector('[data-cm="discard"]').dispatchEvent(new w.MouseEvent('click', { bubbles: true })); await tick()
+  check(d.getElementById('cmenu') !== null, 'reverting selected lines asks again before acting')
+  d.querySelector('[data-cm="discard"]').dispatchEvent(new w.MouseEvent('click', { bubbles: true })); await tick(); await tick()
+  const rev = applied[applied.length - 1]
+  check(rev.action === 'discard' && JSON.stringify(rev.edits[0].lines) === '[1,2,3]', 'a multi-row selection sends every changed line: ' + JSON.stringify(rev))
+
+  // A failed apply is reported and the diff is read again.
+  const failing = mount({ extra: { 'scm.diff': () => ({ text, truncated: false }), 'scm.hunks': () => ({ hunks: hunkList }), 'scm.hunkApply': () => { throw new Error('This change was edited since it was shown.') } } })
+  await failing.open(JSON.stringify({ v: 1, workspaceId: 'w1', kind: 'work', path: 'src/a.ts', staged: false }))
+  await failing.click('[data-hact="stage"]')
+  check(failing.d.querySelector('.toast.bad')?.textContent.includes('edited since') && failing.calls.filter(([n]) => n === 'scm.diff').length === 2, 'a refused apply says why and refreshes')
+
+  // Staged view: only Unstage; untracked file (no hunks) gets no controls.
+  const st = mount({ extra: { 'scm.diff': () => ({ text, truncated: false }), 'scm.hunks': () => ({ hunks: hunkList }), 'scm.hunkApply': (i) => { applied.push(i); return {} } } })
+  await st.open(JSON.stringify({ v: 1, workspaceId: 'w1', kind: 'work', path: 'src/a.ts', staged: true }))
+  check([...st.d.querySelectorAll('tr.hunk .hacts button')].map((b) => b.textContent).join('|') === 'Unstage Hunk', 'the staged view offers Unstage only')
+  await st.click('[data-hact="unstage"]')
+  check(applied[applied.length - 1].action === 'unstage' && applied[applied.length - 1].staged === true, 'Unstage Hunk unstages')
+  const none = mount({ extra: { 'scm.diff': () => ({ text, truncated: false }), 'scm.hunks': () => ({ hunks: [] }) } })
+  await none.open(JSON.stringify({ v: 1, workspaceId: 'w1', kind: 'work', path: 'new.txt', staged: false }))
+  check(none.d.querySelector('.hacts') === null && none.d.querySelector('table.pick') === null, 'a file without hunks (untracked) has no staging controls')
+}
+
 // ---- the branch's changes over a base (opened from the create view) ----
 {
   const t = mount({ extra: {

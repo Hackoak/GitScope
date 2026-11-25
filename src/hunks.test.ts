@@ -87,3 +87,69 @@ test('stages, unstages and discards single hunks of a real file', async () => {
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('stages, unstages and discards only the chosen lines of a hunk', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'scm-lines-'))
+  try {
+    sh(dir, 'init', '-q', '-b', 'main')
+    sh(dir, 'config', 'user.email', 't@example.com')
+    sh(dir, 'config', 'user.name', 'T')
+    writeFileSync(join(dir, 'f.txt'), lines())
+    sh(dir, 'add', '.')
+    sh(dir, 'commit', '-q', '-m', 'base')
+    // One hunk holding two replaced lines (2 and 3) plus a separate far hunk at line 28.
+    writeFileSync(join(dir, 'f.txt'), lines({ 2: 'TWO', 3: 'THREE', 28: 'BOTTOM' }))
+
+    const worker = await mountWorker(main, {
+      host: mockHost({
+        results: {
+          'workspace.list': {
+            workspaces: [{ id: 'w1', kind: 'worktree', name: 'x', path: dir, branch: 'main', hostId: null }],
+            truncated: false
+          }
+        }
+      })
+    })
+    const base = { workspaceId: 'w1', path: 'f.txt' }
+    const { hunks } = await worker.request('scm.hunks', { ...base, staged: false })
+    assert.equal(hunks.length, 2)
+    const top = hunks[0]
+    const at = (needle: string) => top.lines.findIndex((l) => l.slice(1) === needle && l[0] === '+')
+    const indexText = () => sh(dir, 'show', ':f.txt')
+
+    // Stage just the "+TWO" line: the index gets TWO but keeps the old "line 3" and has no THREE.
+    await worker.request('scm.hunkApply', { ...base, staged: false, id: top.id, lines: [at('TWO')], action: 'stage' })
+    assert.ok(indexText().includes('TWO') && !indexText().includes('THREE'))
+    // The removed "-line 2" had to go with it (it is what TWO replaced) only if chosen; it was not,
+    // so the index still has line 2 next to TWO.
+    assert.ok(indexText().includes('line 2\n'))
+    assert.equal(readFileSync(join(dir, 'f.txt'), 'utf8').includes('THREE'), true)
+
+    // Unstage that single line again; the index is back to the commit.
+    const staged = await worker.request('scm.hunks', { ...base, staged: true })
+    const stagedTwo = staged.hunks[0].lines.findIndex((l) => l === '+TWO')
+    await worker.request('scm.hunkApply', { ...base, staged: true, id: staged.hunks[0].id, lines: [stagedTwo], action: 'unstage' })
+    assert.equal(indexText(), lines())
+
+    // Discard one added line from the working tree; the sibling line and the far hunk stay.
+    const fresh = await worker.request('scm.hunks', { ...base, staged: false })
+    const idx = fresh.hunks[0].lines.findIndex((l) => l === '+THREE')
+    await worker.request('scm.hunkApply', { ...base, staged: false, id: fresh.hunks[0].id, lines: [idx], action: 'discard' })
+    const text = readFileSync(join(dir, 'f.txt'), 'utf8')
+    assert.ok(text.includes('TWO') && !text.includes('THREE') && text.includes('BOTTOM'))
+
+    // Two hunks in one request: both land in a single patch.
+    const again = await worker.request('scm.hunks', { ...base, staged: false })
+    await worker.request('scm.hunkApply', {
+      ...base, staged: false, action: 'stage', edits: again.hunks.map((h) => ({ id: h.id }))
+    })
+    assert.ok(indexText().includes('TWO') && indexText().includes('BOTTOM'))
+
+    // Nothing chosen, or a bad index, is refused.
+    await assert.rejects(worker.request('scm.hunkApply', { ...base, staged: true, action: 'unstage', edits: [] }))
+    await assert.rejects(worker.request('scm.hunkApply', { ...base, staged: true, action: 'unstage', id: 'x', lines: [-1] }))
+    await worker.deactivate()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

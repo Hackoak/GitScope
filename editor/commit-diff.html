@@ -74,6 +74,20 @@
   mark.a { background: var(--add-hl); color: inherit; } mark.d { background: var(--del-hl); color: inherit; }
   tr.meta td { color: var(--dim); font-style: italic; }
   col.no { width: 48px; }
+  /* Line and hunk staging (working-tree diffs only). */
+  tr.hunk td { position: relative; }
+  .hacts { float: right; display: inline-flex; gap: 6px; }
+  .hacts button { font: 11px var(--orca-font-sans, system-ui, sans-serif); color: var(--orca-foreground); padding: 0 8px; line-height: 18px; border: 1px solid var(--line); border-radius: 4px; background: var(--orca-background); }
+  .hacts button:hover { background: var(--hover); }
+  .hacts button.warn { color: var(--del); } .hacts button.sure { background: var(--del); color: #fff; border-color: var(--del); }
+  tr.hunk .hacts { visibility: hidden; } tr.hunk:hover .hacts, tr.hunk .hacts:focus-within, tr.hunk .hacts.on { visibility: visible; }
+  table.diff.pick td.no { cursor: pointer; }
+  .cmenu { position: fixed; z-index: 50; min-width: 210px; padding: 4px; background: var(--orca-popover, var(--orca-background)); color: var(--orca-foreground);
+           border: 1px solid var(--line); border-radius: 6px; box-shadow: 0 6px 24px rgba(0,0,0,.35); font-size: 12px; }
+  .cmenu button { display: block; width: 100%; text-align: left; padding: 5px 10px; border-radius: 4px; }
+  .cmenu button:hover:not([disabled]) { background: var(--hover); }
+  .cmenu button[disabled] { opacity: .45; cursor: default; }
+  .cmenu button.warn { color: var(--del); } .cmenu hr { border: 0; border-top: 1px solid var(--line); margin: 4px 0; }
   .split td.no + td.code + td.no { border-left: 1px solid var(--line); }
 
   /* ---- pull request page ---- */
@@ -209,6 +223,7 @@
            color: var(--orca-popover-foreground, var(--orca-foreground)); background: var(--orca-popover); border-radius: var(--radius);
            box-shadow: 0 12px 32px -8px rgba(0,0,0,.65), 0 0 0 1px var(--line); opacity: 0; transform: translateY(8px); transition: opacity .2s, transform .2s; pointer-events: none; }
   .toast.on { opacity: 1; transform: none; }
+  .toast.bad svg { display: none; } .toast.bad { border-color: var(--del); color: var(--del); }
   .toast svg { width: 15px; height: 15px; color: #6fcf97; }
   .stat { display: inline-flex; align-items: center; gap: 5px; font-weight: 600; }
   .stat svg { width: 14px; height: 14px; }
@@ -242,7 +257,7 @@ const chevron = '<svg class="chev" viewBox="0 0 16 16"><path d="M4 6l4 4 4-4"/><
 
 const freshPr = () => ({ tab: 'conv', tl: null, tlError: null, meta: null, picker: null, photos: {}, busy: false, notice: null, edit: null, reviewOpen: false,
   mergeConfirm: false, revertConfirm: false, deleteConfirm: false, branchDeleted: false, mergeMethod: null, deleteBranch: null, filesOpened: false, draft: { comment: '', review: '', reviewEvent: 'comment', body: '', title: '' } })
-const state = Object.assign({ stub: null, info: null, pr: null, prDiffs: null, files: [], mode: 'split', diffs: {}, open: {}, error: null, token: 0 }, freshPr())
+const state = Object.assign({ stub: null, info: null, pr: null, prDiffs: null, files: [], mode: 'split', diffs: {}, hunks: {}, discardAsk: null, open: {}, error: null, token: 0 }, freshPr())
 
 function request(name, input) {
   // A commit stub names a commit; a pull request stub names a PR number. The worker validates either one again.
@@ -260,10 +275,12 @@ function parseDiff(text) {
     if (m) { hunk = { header: line, lines: [] }; hunks.push(hunk); o = Number(m[1]); n = Number(m[2]); continue }
     if (!hunk || line === '' ) continue
     const t = line[0], body = line.slice(1)
-    if (t === '+') hunk.lines.push({ t, text: body, n: n++ })
-    else if (t === '-') hunk.lines.push({ t, text: body, o: o++ })
-    else if (t === ' ') hunk.lines.push({ t, text: body, o: o++, n: n++ })
-    else if (t === '\\') hunk.lines.push({ t, text: line })
+    // `k` is the line's index inside its hunk, the same index the worker's hunk lines use.
+    const k = hunk.lines.length
+    if (t === '+') hunk.lines.push({ t, text: body, n: n++, k })
+    else if (t === '-') hunk.lines.push({ t, text: body, o: o++, k })
+    else if (t === ' ') hunk.lines.push({ t, text: body, o: o++, n: n++, k })
+    else if (t === '\\') hunk.lines.push({ t, text: line, k })
   }
   return hunks
 }
@@ -293,16 +310,32 @@ function splitRows(lines) {
   return rows
 }
 
-function tableHTML(text) {
+/** Which side of the index a working-tree diff can be edited from, or null when its hunks cannot be matched. */
+function stageControls(i) {
+  const h = state.hunks[i]
+  return state.stub.kind === 'work' && h ? { i, staged: !!state.stub.staged, ids: h.map((x) => x.id) } : null
+}
+
+function hunkButtons(ctl, h) {
+  const key = ctl.i + ':' + h
+  if (ctl.staged) return `<span class="hacts"><button data-hact="unstage" data-i="${ctl.i}" data-h="${h}" title="Unstage this change">Unstage Hunk</button></span>`
+  const ask = state.discardAsk === key
+  return `<span class="hacts ${ask ? 'on' : ''}"><button data-hact="stage" data-i="${ctl.i}" data-h="${h}" title="Stage this change">Stage Hunk</button>` +
+    `<button class="warn ${ask ? 'sure' : ''}" data-hact="discard" data-i="${ctl.i}" data-h="${h}" title="Revert this change in the working tree">${ask ? 'Click again to discard' : 'Revert Hunk'}</button></span>`
+}
+
+function tableHTML(text, ctl) {
   const hunks = parseDiff(text)
   if (!hunks.length) return '<div class="note">No textual changes (binary file, mode change or rename only).</div>'
   const split = state.mode === 'split'
   // Explicit column widths: with `table-layout: fixed` the first row sizes the columns, and the first row
   // here is a full-width hunk header, which would otherwise split the width into four equal parts.
   const cols = split ? '<col class="no"><col><col class="no"><col>' : '<col class="no"><col class="no"><col>'
-  let out = `<div class="scroll"><table class="diff ${split ? 'split' : 'inline'}"><colgroup>${cols}</colgroup>`
-  for (const hunk of hunks) {
-    out += `<tr class="hunk"><td colspan="${split ? 4 : 3}">${esc(hunk.header)}</td></tr>`
+  let out = `<div class="scroll"><table class="diff ${split ? 'split' : 'inline'} ${ctl ? 'pick' : ''}"><colgroup>${cols}</colgroup>`
+  for (const [h, hunk] of hunks.entries()) {
+    // Rows of a changed line carry where they sit, so a selection can be turned back into hunk lines.
+    const at = (ks) => { const k = ks.filter((x) => x !== undefined); return ctl && k.length ? ` data-i="${ctl.i}" data-h="${h}" data-l="${k.join(',')}"` : '' }
+    out += `<tr class="hunk"><td colspan="${split ? 4 : 3}">${ctl ? hunkButtons(ctl, h) : ''}${esc(hunk.header)}</td></tr>`
     if (split) {
       for (const row of splitRows(hunk.lines)) {
         if (row.meta) { out += `<tr class="meta"><td colspan="4">${esc(row.meta)}</td></tr>`; continue }
@@ -310,7 +343,7 @@ function tableHTML(text) {
         const paired = left && right && left.t === '-' && right.t === '+'
         const hl = paired ? intraLine(left.text, right.text) : null
         const ctx = left && left.t === ' '
-        out += '<tr>' +
+        out += `<tr${at([left && left.t === '-' ? left.k : undefined, right && right.t === '+' ? right.k : undefined])}>` +
           `<td class="no ${ctx ? '' : left ? 'del' : 'empty'}">${left ? left.o : ''}</td>` +
           `<td class="code ${ctx ? '' : left ? 'del' : 'empty'}">${left ? (hl ? hl.left : esc(left.text)) : ''}</td>` +
           `<td class="no ${ctx ? '' : right ? 'add' : 'empty'}">${right ? right.n : ''}</td>` +
@@ -320,7 +353,7 @@ function tableHTML(text) {
       for (const l of hunk.lines) {
         if (l.t === '\\') { out += `<tr class="meta"><td colspan="3">${esc(l.text)}</td></tr>`; continue }
         const cls = l.t === '+' ? 'add' : l.t === '-' ? 'del' : ''
-        out += `<tr><td class="no ${cls}">${l.o ?? ''}</td><td class="no ${cls}">${l.n ?? ''}</td><td class="code ${cls}">${esc(l.text)}</td></tr>`
+        out += `<tr${at([l.t === ' ' ? undefined : l.k])}><td class="no ${cls}">${l.o ?? ''}</td><td class="no ${cls}">${l.n ?? ''}</td><td class="code ${cls}">${esc(l.text)}</td></tr>`
       }
     }
   }
@@ -335,7 +368,7 @@ function fileHTML(file, i) {
   if (open) {
     if (!d || d === 'loading') body = '<div class="note">Loading diff…</div>'
     else if (d.error) body = `<div class="note err">${esc(d.error)}</div>`
-    else body = tableHTML(d.text) + (d.truncated ? '<div class="note">Diff truncated.</div>' : '')
+    else body = tableHTML(d.text, stageControls(i)) + (d.truncated ? '<div class="note">Diff truncated.</div>' : '')
   }
   const color = LETTER_COLOR[file.status] || 'inherit'
   const renamed = file.oldPath ? `${esc(file.oldPath)} → ` : ''
@@ -703,9 +736,9 @@ function prPageHTML() {
 }
 
 /** A small floating notification, like Orca's own: it lives outside the page, so a re-render never removes it. */
-function toast(text) {
+function toast(text, bad) {
   const el = document.createElement('div')
-  el.className = 'toast'
+  el.className = 'toast' + (bad ? ' bad' : '')
   el.setAttribute('role', 'status')
   el.innerHTML = `<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/><path d="M5.5 8.2l1.8 1.8 3.2-3.6"/></svg><span>${esc(text)}</span>`
   document.body.appendChild(el)
@@ -746,6 +779,15 @@ async function loadFile(i) {
     } else if (state.stub.kind === 'work') {
       const d = await request('scm.diff', { path: state.files[i].path })
       state.diffs[i] = d
+      // The same hunks, with the ids the worker needs to stage them. An untracked file or a truncated diff has none.
+      state.hunks[i] = null
+      if (!d.truncated) {
+        try {
+          const { hunks } = await request('scm.hunks', { path: state.files[i].path })
+          const shown = parseDiff(d.text).map((x) => x.header)
+          if (hunks.length && hunks.length === shown.length && hunks.every((x, n) => x.header === shown[n])) state.hunks[i] = hunks
+        } catch (e) { /* no line staging for this file */ }
+      }
       // A working-tree file has no stat list to read, so its letter and counts come from its own diff.
       const lines = d.text.split('\n')
       state.files[i].added = lines.filter((l) => l.startsWith('+') && !l.startsWith('+++')).length
@@ -829,7 +871,7 @@ async function show(stub) {
   const token = ++state.token
   state.stub = stub
   if (same) { try { await fetchPr(token); render() } catch (e) { state.notice = { error: true, text: errText(e) }; render() } return }
-  Object.assign(state, { info: null, pr: null, prDiffs: null, files: [], diffs: {}, open: {}, error: null }, freshPr())
+  Object.assign(state, { info: null, pr: null, prDiffs: null, files: [], diffs: {}, hunks: {}, discardAsk: null, open: {}, error: null }, freshPr())
   render()
   try {
     if (stub.kind === 'pr') {
@@ -857,7 +899,93 @@ async function show(stub) {
 
 const editPr = (fields, done) => act(() => request('scm.prEdit', fields), done)
 
+/* ---------- staging: hunk buttons and the selection menu ---------- */
+const STAGE_WORDS = { stage: ['Staged', 'Stage Selected Lines'], unstage: ['Unstaged', 'Unstage Selected Lines'], discard: ['Reverted', 'Revert Selected Lines'] }
+
+async function applyEdits(i, action, edits) {
+  state.discardAsk = null
+  try {
+    await request('scm.hunkApply', { path: state.files[i].path, action, edits })
+    toast(STAGE_WORDS[action][0] + (edits.some((x) => x.lines) ? ' the selected lines.' : ' the change.'))
+  } catch (err) { toast(errText(err), true) }
+  // The diff shown is now stale in either case: a failed apply usually means the file changed underneath it.
+  delete state.diffs[i]
+  render()
+  await loadFile(i)
+}
+
+function closeMenu() { document.getElementById('cmenu')?.remove() }
+
+/** Turns the text selection (or, with none, the row under the pointer) into { fileIndex, hunk -> line indexes }. */
+function selectedChanges(target) {
+  const found = new Map()
+  const add = (tr) => {
+    if (!tr.dataset.l) return
+    const key = tr.dataset.i + ':' + tr.dataset.h
+    const entry = found.get(key) || { i: Number(tr.dataset.i), h: Number(tr.dataset.h), lines: new Set() }
+    for (const k of tr.dataset.l.split(',')) entry.lines.add(Number(k))
+    found.set(key, entry)
+  }
+  const sel = window.getSelection()
+  if (sel && sel.rangeCount && !sel.isCollapsed) {
+    const range = sel.getRangeAt(0)
+    for (const tr of document.querySelectorAll('table.diff tr[data-l]')) if (range.intersectsNode(tr)) add(tr)
+  }
+  if (!found.size) { const tr = target.closest('tr[data-l]'); if (tr) add(tr) }
+  return [...found.values()]
+}
+
+document.addEventListener('contextmenu', (e) => {
+  const table = e.target.closest('table.diff.pick')
+  if (!table || state.stub.kind !== 'work') return
+  e.preventDefault()
+  closeMenu()
+  const picked = selectedChanges(e.target)
+  const staged = !!state.stub.staged
+  const hasText = (() => { const s = window.getSelection(); return !!s && !s.isCollapsed })()
+  const edits = (list) => list.map((c) => ({ id: state.hunks[c.i][c.h].id, lines: [...c.lines].sort((a, b) => a - b) }))
+  const menu = document.createElement('div')
+  menu.className = 'cmenu'; menu.id = 'cmenu'
+  const item = (label, action, cls) => `<button data-cm="${action}" class="${cls || ''}" ${picked.length ? '' : 'disabled'}>${label}</button>`
+  menu.innerHTML = (staged ? item(STAGE_WORDS.unstage[1], 'unstage') : item(STAGE_WORDS.stage[1], 'stage') + item(STAGE_WORDS.discard[1], 'discard', 'warn')) +
+    `<hr><button data-cm="copy" ${hasText ? '' : 'disabled'}>Copy</button><button data-cm="all">Select All</button>`
+  document.body.appendChild(menu)
+  menu.style.left = Math.min(e.clientX, window.innerWidth - menu.offsetWidth - 6) + 'px'
+  menu.style.top = Math.min(e.clientY, window.innerHeight - menu.offsetHeight - 6) + 'px'
+  menu.addEventListener('mousedown', (ev) => ev.preventDefault())
+  menu.addEventListener('click', async (ev) => {
+    const b = ev.target.closest('[data-cm]')
+    if (!b || b.disabled) return
+    const what = b.dataset.cm
+    if (what === 'discard' && !b.classList.contains('sure')) { b.classList.add('sure'); b.textContent = 'Click again to revert the selected lines'; b.style.color = 'var(--del)'; return }
+    closeMenu()
+    if (what === 'copy') { try { await navigator.clipboard.writeText(window.getSelection().toString()) } catch (err) { document.execCommand('copy') } return }
+    if (what === 'all') { const t = document.querySelector('table.diff'); if (t) { const r = document.createRange(); r.selectNodeContents(t); const s = window.getSelection(); s.removeAllRanges(); s.addRange(r) } return }
+    // One file is shown per work stub, so every picked row belongs to it.
+    window.getSelection()?.removeAllRanges()
+    await applyEdits(picked[0].i, what, edits(picked))
+  })
+})
+document.addEventListener('mousedown', (e) => { if (!e.target.closest('#cmenu')) closeMenu() })
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { closeMenu(); if (state.discardAsk) { state.discardAsk = null; render() } } })
+window.addEventListener('blur', closeMenu)
+
 document.addEventListener('click', async (e) => {
+  const hact = e.target.closest('[data-hact]')
+  if (hact) {
+    const i = Number(hact.dataset.i), h = Number(hact.dataset.h), action = hact.dataset.hact
+    const hunk = state.hunks[i] && state.hunks[i][h]
+    if (!hunk) return
+    if (action === 'discard' && state.discardAsk !== i + ':' + h) { state.discardAsk = i + ':' + h; render(); return }
+    await applyEdits(i, action, [{ id: hunk.id }])
+    return
+  }
+  const gutter = e.target.closest('table.diff.pick td.no')
+  if (gutter) {
+    // Clicking a line number selects that line, so Stage/Revert Selected Lines can be used without dragging.
+    const tr = gutter.closest('tr')
+    if (tr && tr.dataset.l) { const r = document.createRange(); r.selectNodeContents(tr); const s = window.getSelection(); s.removeAllRanges(); s.addRange(r); return }
+  }
   const link = e.target.closest('a.md-link')
   if (link) {
     e.preventDefault()

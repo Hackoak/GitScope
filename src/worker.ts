@@ -22,7 +22,7 @@ import {
 import { layoutGraph } from './graph'
 import { buildMessages, parseResponse, temperatureFor, type FileChange, type RecentCommits } from './vscodePrompt'
 import { parseWorktreeList } from './worktrees'
-import { buildPatch, parseHunks } from './hunks'
+import { buildSelectionPatch, parseHunks } from './hunks'
 import {
   assertSafeHash,
   assertStashIndex,
@@ -416,7 +416,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     return { hunks: parsed.hunks.map(({ id, header, lines }) => ({ id, header, lines })) }
   })
 
-  orca.panels.handle('scm.hunkApply', ({ workspaceId, path, staged, id, action }) => {
+  orca.panels.handle('scm.hunkApply', ({ workspaceId, path, staged, id, action, lines, edits }) => {
     assertSafePaths([path])
     // Each action only makes sense on one side of the index; refuse the rest instead of guessing.
     const valid =
@@ -424,8 +424,17 @@ export default function activate(orca: OrcaWorkerApi): void {
       (action === 'discard' && !staged) ||
       (action === 'unstage' && staged)
     if (!valid) throw coded('invalid_params', `Cannot ${String(action)} a ${staged ? 'staged' : 'unstaged'} hunk.`)
+    // One hunk (optionally only some of its lines) or several at once; several must go in one patch because
+    // applying the first moves the line numbers the others were cut against.
+    const list = edits ?? (id === undefined ? [] : [{ id, lines }])
+    const bad = (n: unknown) => !Number.isInteger(n) || (n as number) < 0
+    if (list.length === 0 || list.some((e) => typeof e.id !== 'string' || (e.lines !== undefined && (!Array.isArray(e.lines) || e.lines.some(bad))))) {
+      throw coded('invalid_params', 'Choose at least one change.')
+    }
     return mutate(workspaceId, async (cwd) => {
-      const patch = buildPatch(await fileHunks(cwd, path, staged), id)
+      const parsed = await fileHunks(cwd, path, staged)
+      const reverse = action !== 'stage'
+      const patch = buildSelectionPatch(parsed, list, reverse)
       if (patch === null) throw coded('conflict', 'This change was edited since it was shown. Refresh and try again.')
       const flags =
         action === 'stage' ? ['--cached'] : action === 'unstage' ? ['--cached', '--reverse'] : ['--reverse']

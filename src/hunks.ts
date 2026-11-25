@@ -41,3 +41,55 @@ export function buildPatch(parsed: ParsedDiff, id: string): string | null {
   if (!hunk) return null
   return [...parsed.header, ...hunk.body].join('\n') + '\n'
 }
+
+export type HunkEdit = { id: string; /** Indexes into the hunk's `lines`; every changed line when omitted. */ lines?: number[] }
+
+/**
+ * One hunk cut down to the chosen change lines, the way VS Code's "Stage Selected Ranges" and
+ * `git add -p` (edit) do it. A change line left out must stay as it is on the side being patched:
+ *  - forward apply (stage): an unchosen `+` is not added, an unchosen `-` stays as context;
+ *  - reverse apply (unstage, discard): an unchosen `+` stays as context, an unchosen `-` is not restored.
+ * The old/new counts in the `@@` line are recomputed so `git apply` accepts the result.
+ */
+function cutHunk(header: string, lines: string[], chosen: Set<number>, reverse: boolean): string[] | null {
+  const m = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@(.*)$/.exec(header)
+  if (!m) return null
+  const out: string[] = []
+  let kept = true
+  let changes = 0
+  lines.forEach((line, i) => {
+    const t = line[0]
+    if (t === '\\') {
+      // "No newline at end of file" belongs to the line before it: it goes if that line went.
+      if (kept) out.push(line)
+      return
+    }
+    if (t === ' ') { out.push(line); kept = true; return }
+    if (chosen.has(i)) { out.push(line); kept = true; changes++; return }
+    if (t === '+') {
+      if (reverse) { out.push(' ' + line.slice(1)); kept = true } else kept = false
+    } else {
+      if (reverse) kept = false
+      else { out.push(' ' + line.slice(1)); kept = true }
+    }
+  })
+  if (changes === 0) return null
+  const count = (re: RegExp) => out.filter((l) => re.test(l[0] ?? '')).length
+  const oldN = count(/[ -]/), newN = count(/[ +]/)
+  return [`@@ -${m[1]},${oldN} +${m[2]},${newN} @@${m[3]}`, ...out]
+}
+
+/** A patch for several hunks (whole or partly chosen) of one file, in file order. Null if a hunk is gone or nothing is chosen. */
+export function buildSelectionPatch(parsed: ParsedDiff, edits: HunkEdit[], reverse: boolean): string | null {
+  const body: string[] = []
+  for (const edit of edits) if (!parsed.hunks.some((h) => h.id === edit.id)) return null
+  for (const hunk of parsed.hunks) {
+    const edit = edits.find((e) => e.id === hunk.id)
+    if (!edit) continue
+    const all = hunk.lines.flatMap((l, i) => (l[0] === '+' || l[0] === '-' ? [i] : []))
+    const chosen = new Set(edit.lines ? edit.lines.filter((i) => all.includes(i)) : all)
+    const cut = cutHunk(hunk.header, hunk.lines, chosen, reverse)
+    if (cut) body.push(...cut)
+  }
+  return body.length === 0 ? null : [...parsed.header, ...body].join('\n') + '\n'
+}
