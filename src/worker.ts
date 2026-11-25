@@ -1825,6 +1825,61 @@ export default function activate(orca: OrcaWorkerApi): void {
     return { opened: true as const }
   })
 
+  orca.panels.handle('scm.stashRename', ({ workspaceId, index, message }) => {
+    assertStashIndex(index)
+    const text = String(message ?? '').trim()
+    if (!text) throw coded('invalid_params', 'A stash needs a message.')
+    return mutate(workspaceId, async (cwd) => {
+      const hash = (await git(cwd, ['rev-parse', '--verify', `stash@{${index}}`])).stdout.trim()
+      // Store the new entry first, so a failure leaves the original in place; then drop the old one, which has moved down one.
+      await git(cwd, ['stash', 'store', '-m', text, hash])
+      const moved = (await git(cwd, ['rev-parse', '--verify', `stash@{${index + 1}}`])).stdout.trim()
+      if (moved !== hash) throw coded('conflict', 'The stash list changed meanwhile. Refresh and try again.')
+      await git(cwd, ['stash', 'drop', `stash@{${index + 1}}`])
+    })
+  })
+
+  orca.panels.handle('scm.stashPatch', async ({ workspaceId, index }) => {
+    assertStashIndex(index)
+    const cwd = await folder(workspaceId)
+    const out = await git(cwd, ['stash', 'show', '-p', '--include-untracked', '--no-color', `stash@{${index}}`])
+    const truncated = out.stdout.length > MAX_DIFF_BYTES
+    return { text: truncated ? out.stdout.slice(0, MAX_DIFF_BYTES) : out.stdout, truncated }
+  })
+
+  /** A commit id for a compare: a hash, or `HEAD`. Resolved to a full hash so the saved stub never goes stale. */
+  async function compareRef(cwd: string, ref: string): Promise<string> {
+    if (ref !== 'HEAD') assertSafeHash(ref)
+    return (await git(cwd, ['rev-parse', '--verify', `${ref}^{commit}`])).stdout.trim()
+  }
+
+  orca.panels.handle('scm.compareOpen', async ({ workspaceId, from, to, fromLabel, toLabel }) => {
+    const cwd = await folder(workspaceId)
+    const a = await compareRef(cwd, from)
+    const b = to === undefined ? null : await compareRef(cwd, to)
+    const clean = (t: unknown) => String(t ?? '').replace(/[\u0000-\u001f]/g, ' ').slice(0, 80)
+    const relative = await writeDiffStub(cwd, { workspaceId, kind: 'compare', from: a, to: b, fromLabel: clean(fromLabel), toLabel: clean(toLabel) }, `${clean(fromLabel)} vs ${clean(toLabel)}`)
+    await orca.host.call('editor.open', { workspaceId, path: relative })
+    return { opened: true as const }
+  })
+
+  orca.panels.handle('scm.compareFiles', async ({ workspaceId, from, to }) => {
+    assertSafeHash(from)
+    if (to !== undefined) assertSafeHash(to)
+    const cwd = await folder(workspaceId)
+    return { files: parseChanges((await git(cwd, ['diff', '--raw', '--numstat', '-z', '-M', '-C', from, ...(to ? [to] : []), '--'])).stdout) }
+  })
+
+  orca.panels.handle('scm.compareFileDiff', async ({ workspaceId, from, to, path }) => {
+    assertSafeHash(from)
+    if (to !== undefined) assertSafeHash(to)
+    assertSafePaths([path])
+    const cwd = await folder(workspaceId)
+    const out = await git(cwd, ['diff', '--no-color', '--no-ext-diff', '-M', from, ...(to ? [to] : []), '--', path])
+    const truncated = out.stdout.length > MAX_DIFF_BYTES
+    return { text: truncated ? out.stdout.slice(0, MAX_DIFF_BYTES) : out.stdout, truncated }
+  })
+
   orca.panels.handle('scm.stashPush', ({ workspaceId, message, mode }) =>
     mutate(workspaceId, async (cwd) => {
       const text = message.trim()

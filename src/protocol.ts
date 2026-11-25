@@ -65,6 +65,8 @@ declare module 'orca' {
     index: number
     message: string
     date: string
+    /** The stash commit; what Copy SHA copies and what compares use. */
+    hash: string
   }
 
   interface ScmHunk {
@@ -518,6 +520,14 @@ declare module 'orca' {
     }
     /** Opens a stash's changes in the viewer a commit uses. */
     'scm.stashOpen': { input: { workspaceId: string; index: number }; output: { opened: true } }
+    /** Gives a stash a new message. The renamed stash comes back as the newest one, as in GitLens. */
+    'scm.stashRename': { input: { workspaceId: string; index: number; message: string }; output: ScmStatus }
+    /** The stash's changes as a patch, for Copy Changes (Patch). */
+    'scm.stashPatch': { input: { workspaceId: string; index: number }; output: { text: string; truncated: boolean } }
+    /** Opens a comparison of two commits, or a commit and the working tree (`to` omitted), in the viewer. `HEAD` is allowed. */
+    'scm.compareOpen': { input: { workspaceId: string; from: string; to?: string; fromLabel: string; toLabel: string }; output: { opened: true } }
+    'scm.compareFiles': { input: { workspaceId: string; from: string; to?: string }; output: { files: ScmCommitFile[] } }
+    'scm.compareFileDiff': { input: { workspaceId: string; from: string; to?: string; path: string }; output: { text: string; truncated: boolean } }
     'scm.stashes': { input: { workspaceId: string }; output: { stashes: ScmStash[] } }
     /** Stashes staged and unstaged changes, untracked files included. */
     'scm.stashPush': {
