@@ -324,6 +324,11 @@ await click('#stashes [data-act="stashApplyMenu"]')
 check(d.querySelector('#menu [data-menu="stashRun"][data-do="apply"]') && d.querySelector('#menu [data-menu="stashRun"][data-do="pop"]') && !called('scm.stashApply', (i) => i.action === 'pop'), 'Apply / Pop opens one choice and does nothing yet')
 await click('#menu [data-menu="stashRun"][data-do="pop"]')
 check(called('scm.stashApply', (i) => i.action === 'pop' && i.index === 0), 'pop stash from the choice')
+check(d.getElementById('msg').value === 'wip', 'popping a stash puts its message in the commit box: ' + d.getElementById('msg').value)
+d.getElementById('msg').value = 'typed already'
+await click('#stashes [data-act="stashApplyMenu"]'); await click('#menu [data-menu="stashRun"][data-do="apply"]')
+check(d.getElementById('msg').value === 'typed already', 'a message already typed is kept')
+d.getElementById('msg').value = ''
 await click('#stashes [data-act="stashApplyMenu"]'); await click('#menu [data-menu="stashRun"][data-do="apply"]')
 check(called('scm.stashApply', (i) => i.action === 'apply' && i.index === 0), 'apply stash from the choice')
 await click('#stashes [data-act="stashOpen"]')
@@ -514,7 +519,7 @@ check(called('scm.undoCommit', (i) => i.hash === H('a') && i.force === undefined
 check(box.value === 'feat: old message' && text().includes('Commit undone'), 'the message comes back into the box')
 box.value = 'something I typed'; box.dispatchEvent(new w.Event('input', { bubbles: true })); await tick()
 await click('#commits [data-act="undoCommit"]')
-check(box.value === 'something I typed', 'undo never overwrites a message that is already in the box')
+check(box.value === 'feat: old message', 'undo puts the undone message in the box even over typed text, as VS Code does')
 // A pushed commit needs a second press.
 handlers['scm.undoCommit'] = (i) => i.force ? { undone: true, pushed: true, message: 'pushed msg', status } : { undone: false, pushed: true, message: 'pushed msg' }
 box.value = ''; box.dispatchEvent(new w.Event('input', { bubbles: true })); await tick()
