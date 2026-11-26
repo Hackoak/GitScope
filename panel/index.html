@@ -360,7 +360,7 @@
   :root { --title: color-mix(in srgb, var(--orca-foreground) 70%, transparent); }
   .sec-h, .grp-h, .oh { height: 28px; margin: 0 6px; padding: 0 4px 0 2px; gap: 4px; border-radius: var(--r-sm);
                          font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .05em; color: var(--title); }
-  .grp-h { padding-left: 22px; }
+  .grp-h { padding-left: 2px; }
   .sec-h:hover, .grp-h:hover, .oh:hover { color: var(--orca-foreground); }
   .sec-h > svg, .oh > svg { width: 12px; height: 12px; }
   .sec-h .title { letter-spacing: .05em; }
@@ -1035,7 +1035,7 @@ function treeHTML(section, node, depth) {
 // One level of nesting is exactly a chevron plus its gap (14 + 6), so a child's chevron sits under its parent's folder icon,
 // and a file (no chevron) puts its icon under that same spot. The root starts under the section title's text, not left of its arrow.
 const TREE_STEP = 20
-const treePad = (depth) => 38 + depth * TREE_STEP
+const treePad = (depth) => 18 + depth * TREE_STEP
 
 function folderRow(section, dir, depth, closed) {
   const attrs = `data-section="${section}" data-folder="${esc(dir.path)}"`
