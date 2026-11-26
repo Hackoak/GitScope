@@ -1032,6 +1032,11 @@ function treeHTML(section, node, depth) {
   return h
 }
 
+// One level of nesting is exactly a chevron plus its gap (14 + 6), so a child's chevron sits under its parent's folder icon,
+// and a file (no chevron) puts its icon under that same spot. The root starts under the section title's text, not left of its arrow.
+const TREE_STEP = 20
+const treePad = (depth) => 38 + depth * TREE_STEP
+
 function folderRow(section, dir, depth, closed) {
   const attrs = `data-section="${section}" data-folder="${esc(dir.path)}"`
   const armed = state.pending === 'folder:' + section + ':' + dir.path
@@ -1041,7 +1046,7 @@ function folderRow(section, dir, depth, closed) {
     acts = btn('discard', armed ? 'Click again' : 'Discard', 'folderDiscard', attrs, armed ? 'danger' : '') +
       btn('plus', 'Stage', 'folderStage', attrs)
   } else acts = btn('plus', 'Resolve', 'folderStage', attrs)
-  return `<div class="row file folder ${armed ? 'pending' : ''}" style="padding-left:${12 + depth * 12}px" data-act="toggleFolder" ${attrs} title="${esc(dir.path)}">` +
+  return `<div class="row file folder ${armed ? 'pending' : ''}" style="padding-left:${treePad(depth)}px" data-act="toggleFolder" ${attrs} title="${esc(dir.path)}">` +
     `<span class="ficon">${icon(closed ? 'chevR' : 'chevD')}</span><span class="ficon">${icon('folder')}</span><span class="fname">${esc(dir.name)}</span>` +
     `<span class="acts">${acts}</span><span class="pill count">${countFiles(dir)}</span></div>`
 }
@@ -1072,7 +1077,7 @@ function fileRow(section, e, depth) {
   else if (section === 'changes') acts += btn('discard', armed ? 'Click again' : 'Discard', 'discard', attrs, armed ? 'danger' : '') + btn('plus', 'Stage', 'stage', attrs)
   else acts += btn('plus', 'Resolve', 'stage', attrs)
   // In the tree the folder is already shown above the file, so the row drops its path and indents instead.
-  const indent = tree ? ` style="padding-left:${12 + depth * 12 + 18}px"` : ''
+  const indent = tree ? ` style="padding-left:${treePad(depth) + TREE_STEP}px"` : ''
   let h = `<div class="row file ${e.letter === 'D' ? 'deleted' : ''} ${armed ? 'pending' : ''}" data-act="openDiffTab" ${attrs}${indent} title="${esc(e.path)}">` +
     `<span class="ficon">${icon('file')}</span><span class="fname">${esc(baseName(e.path))}</span><span class="fdir">${tree ? '' : esc(dirName(e.path))}</span>` +
     `<span class="acts">${acts}</span>${statHTML(e)}<span class="letter" style="color:${LETTER_COLOR[e.letter] || 'inherit'}">${esc(e.letter)}</span></div>`
