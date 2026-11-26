@@ -2289,6 +2289,14 @@ const menuActions = {
       mi('Discard', 'fDiscardYes', `data-path="${esc(el.dataset.path)}"`) + mi('Cancel', 'noop'))
   },
   fDiscardYes(el) { mutate('scm.discard', { paths: [el.dataset.path] }) },
+  folderStage(el) { actions.folderStage(el) },
+  folderUnstage(el) { actions.folderUnstage(el) },
+  folderDiscardAsk(el) {
+    const n = pathsUnder(el).length
+    openMenu(repoMenuAnchorFor(el), `<div class="consent">Discard changes to ${n} file${n === 1 ? '' : 's'} in ${esc(baseName(el.dataset.folder))}?<br><br>This cannot be undone.</div>` +
+      mi('Discard', 'folderDiscardYes', `data-section="${esc(el.dataset.section)}" data-folder="${esc(el.dataset.folder)}"`) + mi('Cancel', 'noop'))
+  },
+  folderDiscardYes(el) { mutate('scm.discard', { paths: pathsUnder(el) }) },
   fCopyPath(el) { run(async () => { await req('scm.copyPath', { path: el.dataset.path, relative: false }); toast('Path copied') }) },
   fCopyRel(el) { run(async () => { await req('scm.copyPath', { path: el.dataset.path, relative: true }); toast('Relative path copied') }) },
   fReveal(el) { run(() => req('scm.reveal', { path: el.dataset.path })) },
@@ -2492,7 +2500,28 @@ document.addEventListener('contextmenu', (e) => {
   else h += mi('Stage Changes', 'fStage', attr, false, '', 'plus') + mi('Discard Changes…', 'fDiscardAsk', attr, false, '', 'discard')
   h += '<div class="msep"></div>' + mi('Copy Path', 'fCopyPath', attr, false, '', 'copy') + mi('Copy Relative Path', 'fCopyRel', attr, false, '', 'copy') +
     mi('Reveal in File Manager', 'fReveal', attr, letter === 'D', '', 'folder')
-  if (untracked) h += '<div class="msep"></div>' + mi('Add to .gitignore', 'fIgnore', attr, false, '', 'minus')
+  // VS Code offers this for every unstaged file (tracked ones too), never for staged or conflicted ones.
+  if (section === 'changes') h += '<div class="msep"></div>' + mi('Add to .gitignore', 'fIgnore', attr, false, '', 'minus')
+  openMenu(at, h)
+})
+
+// Right-clicking a folder in the tree view: VS Code's scm/resourceFolder/context group
+// (Stage or Unstage, Discard, Add to .gitignore) plus the path actions the file menu has.
+document.addEventListener('contextmenu', (e) => {
+  const row = e.target.closest('.row.folder[data-folder]')
+  if (!row) return
+  e.preventDefault()
+  const at = { getBoundingClientRect: () => ({ left: e.clientX, right: e.clientX, top: e.clientY, bottom: e.clientY }) }
+  lastContextPoint = at
+  const { section, folder } = row.dataset
+  const attr = `data-section="${esc(section)}" data-folder="${esc(folder)}" data-path="${esc(folder)}"`
+  let h = ''
+  if (section === 'staged') h += mi('Unstage Changes', 'folderUnstage', attr, false, '', 'minus')
+  else if (section === 'conflicts') h += mi('Stage Changes', 'folderStage', attr, false, '', 'plus')
+  else h += mi('Stage Changes', 'folderStage', attr, false, '', 'plus') + mi('Discard Changes…', 'folderDiscardAsk', attr, false, '', 'discard')
+  if (section === 'changes') h += mi('Add to .gitignore', 'fIgnore', attr, false, '', 'minus')
+  h += '<div class="msep"></div>' + mi('Copy Path', 'fCopyPath', attr, false, '', 'copy') + mi('Copy Relative Path', 'fCopyRel', attr, false, '', 'copy') +
+    mi('Reveal in File Manager', 'fReveal', attr, false, '', 'folder')
   openMenu(at, h)
 })
 
