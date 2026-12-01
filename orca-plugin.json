@@ -1,14 +1,19 @@
 {
   "manifestVersion": 2,
-  "id": "gitwise",
-  "name": "Gitwise",
+  "id": "gitscope",
+  "name": "GitScope",
   "version": "0.1.0",
   "description": "VS Code-style Source Control, GitLens-style history and GitHub pull requests in Orca's sidebar: stage single lines and hunks, browse a commit graph, manage stashes and worktrees, and create or review pull requests.",
   "license": "MIT",
+  "author": {
+    "name": "Hackoak",
+    "url": "https://github.com/Hackoak"
+  },
+  "repository": "https://github.com/Hackoak/GitScope",
   "icon": "assets/icon.png",
   "cover": {
     "path": "assets/cover.png",
-    "alt": "Gitwise panel in Orca showing a worktree list, a commit box, and staged and unstaged changes in a folder tree"
+    "alt": "GitScope panel in Orca showing a worktree list, a commit box, and staged and unstaged changes in a folder tree"
   },
   "screenshots": [
     {

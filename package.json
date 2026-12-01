@@ -1,5 +1,5 @@
 {
-  "name": "gitwise",
+  "name": "gitscope",
   "version": "0.1.0",
   "description": "VS Code-style Source Control, GitLens-style history and GitHub pull requests for Orca.",
   "scripts": {

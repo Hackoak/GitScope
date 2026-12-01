@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url'
 const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
 const CHROME = process.env.CHROME || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
 if (!existsSync(CHROME)) throw new Error('Google Chrome not found; set CHROME to its binary')
-const work = join(tmpdir(), 'gitwise-shots')
+const work = join(tmpdir(), 'gitscope-shots')
 rmSync(work, { recursive: true, force: true }); mkdirSync(work, { recursive: true })
 mkdirSync(join(root, 'assets'), { recursive: true })
 
@@ -284,7 +284,7 @@ p{position:absolute;left:100px;top:450px;width:640px;margin:0;font-size:32px;lin
 .f{position:absolute;border-radius:16px;overflow:hidden;box-shadow:0 40px 100px -20px rgba(0,0,0,.75),0 0 0 1px rgba(255,255,255,.1);background:#141414}.f iframe{border:0;width:100%;height:100%;display:block}
 .mark{position:absolute;left:96px;top:170px;width:104px;height:104px;border-radius:26px;background:linear-gradient(135deg,#7c9cff,#9b6dff);display:grid;place-items:center}
 </style><div class=mark><svg width=64 height=64 viewBox="0 0 24 24" fill=none stroke=#fff stroke-width=2 stroke-linecap=round stroke-linejoin=round><circle cx=6 cy=5 r=2.2 /><circle cx=6 cy=19 r=2.2 /><circle cx=18 cy=8 r=2.2 /><path d="M6 7.2v9.6M18 10.2c0 4-4 4.8-12 6.8" /></svg></div>
-<h1>Gitwise</h1><p>VS Code-style source control, GitLens history and GitHub pull requests, in Orca’s sidebar.</p>
+<h1>GitScope</h1><p>VS Code-style source control, GitLens history and GitHub pull requests, in Orca’s sidebar.</p>
 <div class=chips><span class=chip>Stage lines &amp; hunks</span><span class=chip>Commit graph</span><span class=chip>Stashes</span><span class=chip>Pull requests</span><span class=chip>Worktrees</span></div>
 <div class=f style="left:820px;top:90px;width:700px;height:820px"><iframe src="panel-changes.html"></iframe></div>`
 writeFileSync(join(work, 'cover.html'), cover)
