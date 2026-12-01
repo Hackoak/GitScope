@@ -36,7 +36,7 @@ const PRS = {
   all: [pr(12), pr(9), pr(4)]
 }
 let prCurrent = { supported: true, repo: 'acme/app', head: 'topic', pr: null, canCreate: true }
-const DEFAULTS = { head: 'topic', heads: ['topic', 'feat/y', 'main'], base: 'main', bases: ['main', 'develop'], title: 'Add the login form', body: 'Because users need to sign in.', willPush: true, existing: null,
+const DEFAULTS = { head: 'topic', heads: ['topic', 'feat/y', 'main'], base: 'main', bases: ['main', 'develop', 'release/1.0', 'release/2.0'], title: 'Add the login form', body: 'Because users need to sign in.', willPush: true, existing: null,
   compare: { files: [{ path: 'src/a.ts', status: 'A' }, { path: 'src/b.ts', status: 'M' }], commits: [{ short: 'abc1234', subject: 'Add form' }, { short: 'def5678', subject: 'Fix it' }] } }
 const ref = (id, name, category) => ({ id, name, category })
 const handlers = {
@@ -842,7 +842,7 @@ check(d.querySelector('#repos [data-act="sync"]').compareDocumentPosition(d.quer
 
 await click('#repos [data-act="prForm"]')
 check(called('scm.prDefaults') && !d.getElementById('prform').classList.contains('hidden'), 'the create form opens')
-check([...d.querySelectorAll('#pfBase option')].map((o) => o.value).join() === 'main,develop' && d.getElementById('pfBase').value === 'main', 'base branches offered, the default first and selected')
+check([...d.querySelectorAll('#pfBase option')].map((o) => o.value).join() === 'main,develop,release/1.0,release/2.0' && d.getElementById('pfBase').value === 'main', 'base branches offered, the default first and selected')
 check(d.getElementById('pfTitle').value === 'Add the login form' && d.getElementById('pfBody').value === 'Because users need to sign in.', 'title and description are prefilled the way GitHub does')
 check(d.getElementById('prform').textContent.includes('topic will be pushed to the remote first'), 'the form says the branch will be pushed')
 check(d.querySelector('#prform .pfv-lab')?.textContent === 'BASE' && d.querySelector('#prform .pfv-field.merge select#pfHead')?.value === 'topic', 'BASE and MERGE fields, laid out like the extension')
@@ -867,6 +867,26 @@ check(called('scm.prGenerate', (i) => i.base === 'main') && d.getElementById('pf
 d.getElementById('pfTitle').value = 'Edited title'; d.getElementById('pfBody').value = 'Edited body'; d.getElementById('pfBase').value = 'develop'
 d.getElementById('pfBase').dispatchEvent(new w.Event('change', { bubbles: true })); await tick()
 check(called('scm.prCompare', (i) => i.base === 'develop'), 'changing the base recompares')
+{
+  // Both pickers are searchable drop-downs listing every branch.
+  await click('[data-act="pfBranchMenu"][data-target="pfBase"]')
+  const names = () => [...d.querySelectorAll('#pfBranchList .pfopt')].map((b) => b.dataset.v)
+  check(names().length === 4 && names().includes('release/2.0'), 'the base dropdown lists every branch: ' + names())
+  const q = d.getElementById('pfBranchFilter'); q.value = 'release'; q.dispatchEvent(new w.Event('input', { bubbles: true }))
+  check(names().join() === 'release/1.0,release/2.0', 'typing narrows the branch list')
+  await click('#pfBranchList [data-v="release/2.0"]'); await tick()
+  check(d.getElementById('pfBaseLabel').textContent === 'release/2.0' && called('scm.prCompare', (i) => i.base === 'release/2.0'), 'picking a base shows it and recompares')
+  await click('[data-act="pfBranchMenu"][data-target="pfHead"]')
+  check(names().includes('feat/y') && names().length === 3, 'the merge dropdown lists the branches to merge from')
+  d.body.dispatchEvent(new w.MouseEvent('click', { bubbles: true }))
+  d.getElementById('pfBase').value = 'develop'; d.getElementById('pfBase').dispatchEvent(new w.Event('change', { bubbles: true })); await tick()
+  // A commit in the form expands to its files, which open that commit's diff.
+  await click('#pfLists .pfrow.commit')
+  check(called('scm.commitFiles') && d.querySelector('#pfLists .pfkids .cfile'), 'a commit in the create form expands to its files')
+  check(d.querySelector('#pfLists .pfkids .cfile').dataset.act === 'openCommitDiff', 'a file in it opens that commit\'s diff')
+  await click('#pfLists .pfrow.commit')
+  check(!d.querySelector('#pfLists .pfkids'), 'and collapses again')
+}
 await click('[data-act="prDropdown"]')
 check(!d.getElementById('pfMenu').classList.contains('hidden') && d.querySelector('#pfMenu [data-draft="1"]').textContent === 'Create Draft', 'the Create button has a Create Draft option')
 await new Promise((r) => setTimeout(r, 3200))   // the 3-second refresh must not wipe a form that is being filled in

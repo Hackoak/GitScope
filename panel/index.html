@@ -273,7 +273,14 @@
   .pf-menu button { display: block; width: 100%; text-align: left; padding: 5px 10px; background: none !important; color: inherit !important; border-radius: 0 !important; } .pf-menu button:hover { background: var(--hover) !important; }
   .pfrow { display: flex; align-items: center; gap: 6px; padding: 2px 12px 2px 22px; min-height: 22px; }
   .pfrow .pfpath { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .pfrow .letter { width: 14px; text-align: center; font-weight: 600; }
-  .pfrow.commit svg { color: var(--dim); }
+  .pfrow.commit svg { color: var(--dim); } .pfrow.commit { cursor: pointer; } .pfrow.commit:hover { background: var(--hover); }
+  .pfrow.commit .cchev { width: 12px; height: 12px; flex: none; } .pfkids .cfile { padding-left: 40px; }
+  .pfsel { flex: 1; min-width: 0; display: flex; align-items: center; justify-content: space-between; gap: 6px; font: inherit; color: inherit; text-align: left;
+           background: var(--field); border: 1px solid var(--line); border-radius: 3px; padding: 4px 8px; cursor: pointer; }
+  .pfsel span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .pfsel svg { flex: none; width: 12px; height: 12px; color: var(--dim); }
+  .pfsel:hover { border-color: var(--orca-ring, #007fd4); }
+  #menu input#pfBranchFilter { width: 100%; min-width: 220px; } .pfbl { max-height: 240px; overflow: auto; margin-top: 4px; } .pfbl .pfopt { display: flex; align-items: center; gap: 6px; width: 100%; text-align: left; padding: 4px 6px; border-radius: var(--r-sm); background: none; color: inherit; }
+  .pfbl .pfopt:hover { background: var(--hover); } .pfbl .tick { width: 12px; flex: none; }
   /* Orca keeps state quiet: no colored fills. */
   .prstate { background: none !important; color: var(--dim) !important; border: 1px solid var(--line); }
   .prtabs { display: flex; gap: 4px; padding: 2px 12px 4px 22px; flex-wrap: wrap; }
@@ -1476,6 +1483,7 @@ function renderPfMeta() {
   })
 }
 const pfOpen = { files: true, commits: true }
+const pfExpanded = {}
 
 function pfListsHTML() {
   const c = pfData.compare
@@ -1485,7 +1493,16 @@ function pfListsHTML() {
     ? c.files.map((f) => `<div class="pfrow open" data-act="pfOpenFile" data-path="${esc(f.path)}" title="Open diff: ${esc(f.path)}"><span class="pfpath" style="color:${LETTER_COLOR[f.status] || 'inherit'}">${esc(f.path)}</span><span class="letter" style="color:${LETTER_COLOR[f.status] || 'inherit'}">${esc(f.status)}</span></div>`).join('')
     : '<div class="quiet">No changes over the base.</div>'
   const commits = c.commits.length
-    ? c.commits.map((m) => `<div class="pfrow commit" title="${esc(m.short + ' ' + m.subject)}">${icon('chevR')}${icon('commitDot')}<span class="pfpath">${esc(m.subject)}</span></div>`).join('')
+    ? c.commits.map((m) => {
+      const hash = m.hash || m.short, open = !!pfExpanded[hash], f = state.commitFiles[hash]
+      let kids = ''
+      if (open) {
+        kids = !f || f.status === 'loading' ? '<div class="quiet">Loading…</div>' : f.status === 'error' ? `<div class="cerr">${esc(f.error)}</div>`
+          : f.files.length ? f.files.map((file) => commitFileHTML({ hash }, file)).join('') : '<div class="quiet">No file changes in this commit</div>'
+      }
+      return `<div class="pfrow commit" data-act="pfCommit" data-hash="${esc(hash)}" title="${esc(m.short + ' ' + m.subject)}">${icon('chevD', 'cchev' + (open ? '' : ' closed'))}${icon('commitDot')}<span class="pfpath">${esc(m.subject)}</span></div>` +
+        (open ? `<div class="pfkids">${kids}</div>` : '')
+    }).join('')
     : '<div class="quiet">No commits ahead of the base.</div>'
   return sec('files', 'Files Changed', c.files.length, files) + sec('commits', 'Commits', c.commits.length, commits)
 }
@@ -1500,6 +1517,7 @@ function pfFill(d, replaceText) {
   const opts = (list, picked) => list.map((n) => `<option value="${esc(n)}" ${n === picked ? 'selected' : ''}>${esc(n)}</option>`).join('')
   $('pfBase').innerHTML = opts(d.bases, d.base)
   $('pfHead').innerHTML = opts(d.heads, d.head)
+  $('pfBaseLabel').textContent = d.base; $('pfHeadLabel').textContent = d.head
   if (replaceText) { $('pfTitle').value = d.title; $('pfBody').value = d.body }
   pfPrefill = { title: d.title, body: d.body }
   $('pfNote').innerHTML = (d.existing ? `${esc(d.head)} already has <button class="link" data-act="openPr" data-number="${d.existing.number}">pull request #${d.existing.number}</button>.` : '') +
@@ -1516,8 +1534,8 @@ async function openPrForm() {
   const head = `<div class="pfv-title">Pull Request<span class="grow"></span>${btn('close', 'Close', 'prFormClose')}</div>`
   host.innerHTML = `<div class="pfv">${head}<div class="pfv-sec static">${icon('chevD')}<span>Create</span><span class="pfmeta">${Object.entries(PF_KINDS).map(([k, [ic, tip]]) => btn(ic, tip, 'pfPick', `data-kind="${k}"`)).join('')}${btn('refresh', 'Refresh', 'pfRefresh', 'id="pfRefresh"')}</span></div>` +
     `<div class="pfv-chips" id="pfChips"></div><div class="pfpick" id="pfPicker"></div><div class="pfv-body">` +
-    `<div class="pfv-field"><span class="pfv-ic">${icon('pr')}</span><span class="pfv-lab">BASE</span><select id="pfBase"></select></div>` +
-    `<div class="pfv-field merge"><span class="pfv-ic">${icon('up')}</span><span class="pfv-lab">MERGE</span><select id="pfHead"></select></div>` +
+    `<div class="pfv-field"><span class="pfv-ic">${icon('pr')}</span><span class="pfv-lab">BASE</span><select id="pfBase" hidden></select><button class="pfsel" data-act="pfBranchMenu" data-target="pfBase" title="Choose the base branch"><span id="pfBaseLabel"></span>${icon('chevD')}</button></div>` +
+    `<div class="pfv-field merge"><span class="pfv-ic">${icon('up')}</span><span class="pfv-lab">MERGE</span><select id="pfHead" hidden></select><button class="pfsel" data-act="pfBranchMenu" data-target="pfHead" title="Choose the branch to merge"><span id="pfHeadLabel"></span>${icon('chevD')}</button></div>` +
     `<div class="pfv-cap">TITLE</div><div class="pfv-titlewrap"><input type="text" id="pfTitle" placeholder="Title" maxlength="256">` +
     `<button class="spark" id="pfSpark" data-act="prGenerate" title="Generate" aria-label="Generate title and description">${icon('sparkle')}${appleSpinner}</button></div>` +
     `<div class="pfv-cap">DESCRIPTION</div><textarea id="pfBody" placeholder="Description (Markdown)"></textarea>` +
@@ -2116,6 +2134,32 @@ const actions = {
     void runPrGenerate()
   },
   prDropdown() { $('pfMenu').classList.toggle('hidden') },
+  // Like the commits in VS Code's pull request view: a commit expands to the files it changed.
+  async pfCommit(el) {
+    const hash = el.dataset.hash
+    if (pfExpanded[hash]) { delete pfExpanded[hash]; renderPfLists(); return }
+    pfExpanded[hash] = true
+    if (!state.commitFiles[hash]) {
+      state.commitFiles[hash] = { status: 'loading' }; renderPfLists()
+      try { state.commitFiles[hash] = { status: 'ready', files: (await req('scm.commitFiles', { hash })).files } }
+      catch (e) { state.commitFiles[hash] = { status: 'error', error: (e && e.message) || String(e) } }
+    }
+    renderPfLists()
+  },
+  // The branch pickers: a button that opens a searchable list (the hidden <select> still holds the value).
+  pfBranchMenu(el) {
+    const sel = $(el.dataset.target)
+    const names = [...sel.options].map((o) => o.value)
+    const draw = (q) => {
+      const hits = names.filter((n) => n.toLowerCase().includes(q.toLowerCase()))
+      $('pfBranchList').innerHTML = hits.length ? hits.map((n) => `<button class="pfopt" data-menu="pfBranchPick" data-target="${esc(el.dataset.target)}" data-v="${esc(n)}"><span class="tick">${n === sel.value ? '✓' : ''}</span><span>${esc(n)}</span></button>`).join('') : '<div class="quiet">No matching branch</div>'
+    }
+    openMenu(el, '<input type="text" id="pfBranchFilter" placeholder="Search branches" autocomplete="off"><div class="pfbl" id="pfBranchList"></div>')
+    draw('')
+    const input = $('pfBranchFilter'); input.focus()
+    input.addEventListener('input', () => draw(input.value.trim()))
+    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { const first = $('pfBranchList').querySelector('.pfopt'); if (first) first.click() } })
+  },
   pfToggle(el) { pfOpen[el.dataset.sec] = !pfOpen[el.dataset.sec]; renderPfLists() },
   async prSubmit(el) {
     const create = $('pfCreate'), err = $('pfErr')
@@ -2244,6 +2288,13 @@ const actions = {
 }
 
 const menuActions = {
+  pfBranchPick(el) {
+    const sel = $(el.dataset.target)
+    if (sel.value === el.dataset.v) return
+    sel.value = el.dataset.v
+    sel.dispatchEvent(new Event('change'))
+    const label = $(el.dataset.target + 'Label'); if (label) label.textContent = el.dataset.v
+  },
   openCommitAll(el) { actions.openCommitDiff({ dataset: { hash: el.dataset.hash } }) },
   openCommitFile(el) { actions.openCommitDiff({ dataset: { hash: el.dataset.hash, path: el.dataset.path } }) },
   cfCopyPath(el) { copyText(el.dataset.path, 'Path') },
