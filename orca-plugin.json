@@ -13,18 +13,18 @@
   "icon": "assets/icon.png",
   "cover": {
     "path": "assets/cover.png",
-    "alt": "GitScope panel in Orca showing a worktree list, a commit box, and staged and unstaged changes in a folder tree"
+    "alt": "GitScope: the Source Control panel overlapping a split diff with stage and revert buttons in the gutter, beside the app icon"
   },
   "screenshots": [
     {
       "path": "assets/screenshot-staging.png",
-      "caption": "Stage a line, a hunk or a whole file from the diff, with VS Code’s gutter buttons",
-      "alt": "A split diff of CheckoutForm.tsx with revert and stage buttons in the gutter, beside the Changes list"
+      "caption": "Stage a line, a hunk or a whole file, with VS Code’s gutter buttons",
+      "alt": "A split diff of CheckoutForm.tsx with revert and stage buttons in the gutter, beside the Changes tree"
     },
     {
       "path": "assets/screenshot-history.png",
-      "caption": "A commit expands to its files; open all changes in one tab",
-      "alt": "The Commits list with one commit expanded to its files, beside that commit’s diff"
+      "caption": "A commit graph, and every commit one click away",
+      "alt": "A commit diff beside the Commits list with one commit expanded to its files"
     },
     {
       "path": "assets/screenshot-pull-requests.png",
@@ -32,14 +32,20 @@
       "alt": "The pull requests list beside a pull request page with its conversation"
     },
     {
-      "path": "assets/screenshot-create-pr.png",
-      "caption": "Create a pull request, picking Base and Merge from a searchable branch list",
-      "alt": "The Create Pull Request form with a branch dropdown filtered by the text rel, beside the files changed"
-    },
-    {
       "path": "assets/screenshot-stashes.png",
       "caption": "Stash actions from GitLens: Apply or Pop, Rename, Drop, Compare",
-      "alt": "A stash’s right-click menu, beside the stash compared with HEAD"
+      "alt": "A stash right-click menu beside the stash compared with HEAD"
+    },
+    {
+      "path": "assets/screenshot-menu.png",
+      "caption": "The full ••• menu, grouped as in VS Code",
+      "alt": "The repository menu open with Pull, Push, Clone, Checkout to, Fetch and the Commit, Changes, Branch, Stash, Tags and Worktrees groups"
+    },
+    {
+      "path": "assets/screenshot-light.png",
+      "theme": "light",
+      "caption": "Follows Orca’s light and dark themes",
+      "alt": "The panel and a diff in Orca’s light theme"
     }
   ],
   "engines": {

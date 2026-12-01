@@ -244,9 +244,10 @@
         background: linear-gradient(90deg, var(--hover) 30%, color-mix(in srgb, var(--orca-foreground) 15%, transparent) 50%, var(--hover) 70%); background-size: 200% 100%; animation: shimmer 1.6s linear infinite; }
   .skel { padding: 18px 24px; display: flex; flex-direction: column; gap: 12px; }
 
-  /* Diff colours: the deep red and green of Claude Code's terminal diffs, whole lines filled, text left plain. */
-  :root:root { --add-bg: #142b0d; --del-bg: #3b0f09; --add-hl: #24491a; --del-hl: #66200f; }
-  @media (prefers-color-scheme: light) { :root:root { --add-bg: #d7f3d0; --del-bg: #fbd9d3; --add-hl: #aee5a2; --del-hl: #f4aa9f; } }
+  /* Diff colours: whole lines filled, text left plain. Mixed from the host's own background so they read in Orca's light and dark themes alike
+     (a fixed dark fill made the text unreadable on a light theme). */
+  :root:root { --add-bg: color-mix(in srgb, #3fb950 20%, var(--orca-background, #141414)); --del-bg: color-mix(in srgb, #f85149 22%, var(--orca-background, #141414));
+               --add-hl: color-mix(in srgb, #3fb950 40%, var(--orca-background, #141414)); --del-hl: color-mix(in srgb, #f85149 42%, var(--orca-background, #141414)); }
 </style>
 </head>
 <body>

@@ -69,14 +69,6 @@ GitScope puts the three tools most developers keep open next to their editor int
 - A full PR page: conversation, reviewers, labels, milestone, checks, files changed and commits. Click a commit's name or SHA to open its diff.
 - Comment, review (approve, request changes), merge (merge, squash, rebase, auto-merge), update the branch, convert to draft, close and reopen.
 
-### Create a pull request, with a searchable branch list
-
-<img src="assets/screenshot-create-pr.png" alt="The Create Pull Request form with the Base picker open and filtered by the text rel" width="860">
-
-- **Base** and **Merge** are searchable dropdowns that list every branch.
-- Title and description drafted from your commits; the repository's PR template is used when there is one.
-- Files Changed and Commits sections that expand in place; draft PRs, labels, assignees, reviewers and milestones.
-
 ### Stashes and worktrees, the GitLens way
 
 <img src="assets/screenshot-stashes.png" alt="A stash right-click menu beside the stash compared with HEAD" width="860">
@@ -84,6 +76,20 @@ GitScope puts the three tools most developers keep open next to their editor int
 - **Stashes:** Apply or Pop from one prompt, Rename, Drop, Inspect, Compare with HEAD or the working tree, Compare with Selected, copy SHA, message or patch.
 - **Repositories:** the main checkout is the top row; linked worktrees sit beneath it. Click a row to switch Orca to that worktree. Create and delete worktrees from the menu.
 - **Explorer:** branches, remotes, tags and contributors, each with their actions.
+
+### The full ••• menu
+
+<img src="assets/screenshot-menu.png" alt="The repository's ••• menu open, with Pull, Push, Clone, Checkout to, Fetch and the Commit, Changes, Pull Push, Branch, Remote, Stash, Tags and Worktrees groups" width="860">
+
+- The same groups and order as VS Code's Source Control menu: Commit (amend, sign off, undo last), Changes, Pull and Push, Branch, Remote, Stash, Tags and Worktrees.
+- Create a pull request from the **Create PR** icon with searchable **Base** and **Merge** pickers that list every branch, a title and description drafted from your commits, and expandable Files Changed and Commits.
+- **Explorer:** branches with ahead and behind counts, remotes, tags and contributors, each with their actions.
+
+### Follows Orca's theme
+
+<img src="assets/screenshot-light.png" alt="The panel and a diff in Orca's light theme" width="860">
+
+Colours, fonts and radii come from Orca, so the panel and the diff viewer read well in both its light and dark themes.
 
 ## Install
 
