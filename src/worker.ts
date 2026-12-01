@@ -1060,10 +1060,10 @@ export default function activate(orca: OrcaWorkerApi): void {
       const letter = parts[0][0]
       return { path: parts[parts.length - 1], status: (/^[MADRC]$/.test(letter) ? letter : 'M') as 'M' }
     }).slice(0, 500)
-    const log = await git(cwd, ['log', '--format=%h%x1f%s', '--max-count=200', `${ref}..${head}`, '--'], [0, 128])
+    const log = await git(cwd, ['log', '--format=%H%x1f%s', '--max-count=200', `${ref}..${head}`, '--'], [0, 128])
     const commits = log.stdout.split('\n').filter(Boolean).map((l) => {
-      const [short, subject = ''] = l.split('\x1f')
-      return { short, subject }
+      const [hash, subject = ''] = l.split('\x1f')
+      return { hash, short: hash.slice(0, 7), subject }
     })
     return { files, commits }
   }
@@ -1150,7 +1150,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     const ctx = await githubContext(cwd)
     const from = await headOf(cwd, ctx.head, asked)
     const locals = (await git(cwd, ['for-each-ref', '--format=%(refname:short)', 'refs/heads'], [0, 128])).stdout.split('\n').filter(Boolean)
-    const heads = [...(ctx.head ? [ctx.head] : []), ...locals.filter((n) => n !== ctx.head)].slice(0, 200)
+    const heads = [...(ctx.head ? [ctx.head] : []), ...locals.filter((n) => n !== ctx.head)].slice(0, 2000)
     const defBase = await defaultBase(cwd, ctx.remote)
     const remoteNames = (await git(cwd, ['for-each-ref', '--format=%(refname)', `refs/remotes/${ctx.remote}`], [0, 128])).stdout.split('\n').filter(Boolean)
       .map((r) => r.replace(`refs/remotes/${ctx.remote}/`, '')).filter((n) => n && n !== 'HEAD' && n !== from.name)
@@ -1158,7 +1158,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     const base = defBase === from.name ? (remoteNames[0] ?? defBase) : defBase
     const refs = (await git(cwd, ['for-each-ref', '--format=%(refname)', `refs/remotes/${ctx.remote}`], [0, 128])).stdout.split('\n').filter(Boolean)
     const names = refs.map((r) => r.replace(`refs/remotes/${ctx.remote}/`, '')).filter((n) => n && n !== 'HEAD' && n !== from.name)
-    const bases = [base, ...names.filter((n) => n !== base)].slice(0, 60)
+    const bases = [base, ...names.filter((n) => n !== base)].slice(0, 2000)
 
     // The commits this branch adds over the base, oldest first: GitHub's own source for the default text.
     const hasBase = (await git(cwd, ['rev-parse', '--verify', '--quiet', `refs/remotes/${ctx.remote}/${base}`], [0, 1])).code === 0

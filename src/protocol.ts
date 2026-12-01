@@ -291,7 +291,7 @@ declare module 'orca' {
   interface ScmPrCompare {
     files: { path: string; status: 'M' | 'A' | 'D' | 'R' | 'C' }[]
     /** Newest first, as the Commits list shows them. */
-    commits: { short: string; subject: string }[]
+    commits: { hash: string; short: string; subject: string }[]
   }
 
   interface PluginRequests {
