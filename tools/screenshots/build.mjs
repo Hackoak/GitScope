@@ -29,6 +29,11 @@ const THEME = `:root{--orca-background:#141414;--orca-foreground:#ededed;--orca-
 --orca-accent:#262626;--orca-input:#2e2e2e;--orca-destructive:#f0605d;--orca-ring:#6f8cff;--orca-radius:.5rem;
 --orca-font-sans:-apple-system,BlinkMacSystemFont,"Segoe UI",Inter,system-ui,sans-serif;--orca-font-mono:ui-monospace,SFMono-Regular,Menlo,monospace}`
 
+const THEME_LIGHT = `:root{--orca-background:#ffffff;--orca-foreground:#1c1c1e;--orca-muted:#f1f1f3;--orca-muted-foreground:#6b6b73;--orca-border:#e3e3e8;
+--orca-popover:#ffffff;--orca-popover-foreground:#1c1c1e;--orca-card:#fafafa;--orca-primary:#1c1c1e;--orca-primary-foreground:#ffffff;--orca-secondary:#f1f1f3;
+--orca-accent:#f1f1f3;--orca-input:#e3e3e8;--orca-destructive:#d92d20;--orca-ring:#4f63ff;--orca-radius:.5rem;
+--orca-font-sans:-apple-system,BlinkMacSystemFont,"Segoe UI",Inter,system-ui,sans-serif;--orca-font-mono:ui-monospace,SFMono-Regular,Menlo,monospace}`
+
 /* ---------- demo data ---------- */
 const status = {
   branch: 'feat/checkout-redesign', upstream: 'origin/feat/checkout-redesign', ahead: 2, behind: 0, operation: null,
@@ -191,13 +196,35 @@ const handlers = {
   ] }),
   'scm.avatars': () => ({ avatars: {} }),
   'scm.generateInfo': () => ({ provider: 'copilot', label: 'GitHub Copilot' }),
-  'scm.exploreBranches': () => ({ branches: [] }), 'scm.exploreRemotes': () => ({ remotes: [] }), 'scm.exploreTags': () => ({ tags: [] }), 'scm.exploreContributors': () => ({ contributors: [] }),
+  'scm.exploreBranches': () => ({ branches: [
+    { name: 'feat/checkout-redesign', short: 'aaaaaaa', current: true, upstream: 'origin/feat/checkout-redesign', ahead: 2, behind: 0, gone: false, date: '14 minutes ago', subject: 'Add order summary to the checkout page' },
+    { name: 'main', short: 'fffffff', current: false, upstream: 'origin/main', ahead: 0, behind: 3, gone: false, date: '2 days ago', subject: 'Release 2.4.0' },
+    { name: 'feat/search-filters', short: 'ccccccc', current: false, upstream: 'origin/feat/search-filters', ahead: 4, behind: 1, gone: false, date: '3 hours ago', subject: 'Filter by price range' },
+    { name: 'fix/tax-rounding', short: 'ddddddd', current: false, upstream: 'origin/fix/tax-rounding', ahead: 0, behind: 0, gone: false, date: 'yesterday', subject: 'Round tax per line item' },
+    { name: 'chore/old-experiment', short: 'eeeeeee', current: false, upstream: 'origin/chore/old-experiment', ahead: 0, behind: 0, gone: true, date: '3 weeks ago', subject: 'Try sticky summary' }
+  ] }),
+  'scm.exploreRemotes': () => ({ remotes: [{ name: 'origin', fetchUrl: 'git@github.com:aurora-labs/aurora.git', pushUrl: 'git@github.com:aurora-labs/aurora.git', branches: [
+    { name: 'origin/main', branch: 'main', date: '2 days ago', subject: 'Release 2.4.0', short: 'fffffff' },
+    { name: 'origin/feat/search-filters', branch: 'feat/search-filters', date: '3 hours ago', subject: 'Filter by price range', short: 'ccccccc' },
+    { name: 'origin/fix/tax-rounding', branch: 'fix/tax-rounding', date: 'yesterday', subject: 'Round tax per line item', short: 'ddddddd' }
+  ] }] }),
+  'scm.exploreTags': () => ({ tags: [
+    { name: 'v2.4.0', commit: H('f'), annotated: true, date: '2 days ago', subject: 'Release 2.4.0' },
+    { name: 'v2.3.1', commit: H('e'), annotated: true, date: '3 weeks ago', subject: 'Fix cart rounding' },
+    { name: 'v2.3.0', commit: H('d'), annotated: true, date: '5 weeks ago', subject: 'Release 2.3.0' }
+  ] }),
+  'scm.exploreContributors': () => ({ contributors: [
+    { name: 'Maya Chen', email: 'maya@aurora.dev', commits: 214, lastAt: ago(14), you: true },
+    { name: 'Priya Nair', email: 'priya@aurora.dev', commits: 167, lastAt: ago(260), you: false },
+    { name: 'Jonas Weber', email: 'jonas@aurora.dev', commits: 98, lastAt: ago(1400), you: false },
+    { name: 'Leo Martins', email: 'leo@aurora.dev', commits: 41, lastAt: ago(4000), you: false }
+  ] }),
   'scm.hunks': () => ({ hunks: [] })
 }
 
-const panelHarness = (name, { storage = {}, scene = '', fresh = true } = {}) => {
+const panelHarness = (name, { storage = {}, scene = '', theme = 'dark' } = {}) => {
   let html = readFileSync(join(root, 'panel', 'index.html'), 'utf8')
-  const boot = `<style>${THEME}</style><script>
+  const boot = `<style>${theme === 'light' ? THEME_LIGHT : THEME}</style><script>
 const __h = {${Object.entries(handlers).map(([k, f]) => `${JSON.stringify(k)}: ${f.toString()}`).join(',')}}
 const status = ${JSON.stringify(status)}, history = ${JSON.stringify(history)}, WORKTREES = ${JSON.stringify(WORKTREES)}, PRS = ${JSON.stringify(PRS)}, PR_FORM = ${JSON.stringify(PR_FORM)}, H = (c) => c.repeat(40)
 const __store = ${JSON.stringify(storage)}
@@ -213,9 +240,9 @@ window.addEventListener('load', () => { setTimeout(async () => { const $ = (s) =
   writeFileSync(join(work, name + '.html'), html)
 }
 
-const editorHarness = (name, stub, { requests = {}, scene = '' } = {}) => {
+const editorHarness = (name, stub, { requests = {}, scene = '', theme = 'dark' } = {}) => {
   let html = readFileSync(join(root, 'editor', 'commit-diff.html'), 'utf8')
-  const boot = `<style>${THEME}</style><script>
+  const boot = `<style>${theme === 'light' ? THEME_LIGHT : THEME}</style><script>
 const __r = ${JSON.stringify(requests)}
 const __diff = ${JSON.stringify(diffSplit)}
 const __newFile = (path, lines) => ['diff --git a/' + path + ' b/' + path, 'new file mode 100644', 'index 0000000..3b18e51', '--- /dev/null', '+++ b/' + path, '@@ -0,0 +1,' + lines.length + ' @@', ...lines.map((l) => '+' + l)].join('\\n') + '\\n'
@@ -245,71 +272,73 @@ window.addEventListener('load', () => { setTimeout(async () => { __on({ version:
 }
 
 /* ---------- pages ---------- */
-panelHarness('panel-changes', { storage: { viewTree: true, 'msg:w1': 'Validate card numbers before submitting' }, scene: `await click('[data-act="toggle"][data-key="commits"]', 0);` })
+const CHANGES_SCENE = `await click('[data-act="toggle"][data-key="commits"]', 0);`
+panelHarness('panel-changes', { storage: { viewTree: true, 'msg:w1': 'Validate card numbers before submitting' }, scene: CHANGES_SCENE })
+panelHarness('panel-changes-light', { theme: 'light', storage: { viewTree: true, 'msg:w1': 'Validate card numbers before submitting' }, scene: CHANGES_SCENE })
 panelHarness('panel-history', { storage: { avatarPhotos: 'no', commitsHeight: 330 }, scene: `await click('[data-act="toggleCommitFiles"]', 1);` })
 panelHarness('panel-prs', { storage: { avatarPhotos: 'no' }, scene: `await click('[data-act="toggle"][data-key="commits"]'); await click('[data-act="toggle"][data-key="prs"]'); await click('[data-act="prFilter"][data-f="all"]');` })
-panelHarness('panel-prform', { scene: `await click('[data-act="prForm"]'); await click('[data-act="pfBranchMenu"][data-target="pfBase"]'); const q = document.getElementById('pfBranchFilter'); if (q) { q.value = 'rel'; q.dispatchEvent(new Event('input', { bubbles: true })) }` })
 panelHarness('panel-stash', { storage: { avatarPhotos: 'no' }, scene: `await click('[data-act="toggle"][data-key="commits"]'); await click('[data-act="toggle"][data-key="stashes"]'); await rclick('.stashrow', 0)` })
+panelHarness('panel-menu', { storage: { avatarPhotos: 'no' }, scene: `await click('#repos [data-act="repoMenu"]')` })
 editorHarness('editor-work', { v: 1, workspaceId: 'w1', kind: 'work', path: 'src/components/CheckoutForm.tsx', staged: false })
+editorHarness('editor-work-light', { v: 1, workspaceId: 'w1', kind: 'work', path: 'src/components/CheckoutForm.tsx', staged: false }, { theme: 'light' })
 editorHarness('editor-commit', { v: 1, workspaceId: 'w1', hash: H('b'), path: null })
 editorHarness('editor-pr', { v: 1, workspaceId: 'w1', kind: 'pr', number: 412 })
-editorHarness('editor-range', { v: 1, workspaceId: 'w1', kind: 'range', base: 'main', head: 'feat/checkout-redesign' })
 editorHarness('editor-compare', { v: 1, workspaceId: 'w1', kind: 'compare', from: H('5'), fromLabel: 'stash@{0}', toLabel: 'HEAD', to: H('a') })
 
-/* ---------- composition ---------- */
-const BG = `background:radial-gradient(1200px 700px at 85% -10%, #2b3a67 0%, transparent 60%), radial-gradient(900px 600px at -10% 110%, #3a2a5c 0%, transparent 55%), #0d0f16;`
-const page = (inner, w = 1600, h = 1000) => `<!doctype html><meta charset=utf-8><style>
-*{box-sizing:border-box}body{margin:0;width:${w}px;height:${h}px;overflow:hidden;${BG}color:#f1f3f9;font:16px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,sans-serif;position:relative}
-.t{position:absolute;left:64px;top:44px;max-width:1100px}.t h1{margin:0;font-size:40px;letter-spacing:-.02em;font-weight:700}.t p{margin:8px 0 0;font-size:20px;color:#b9c0d8}
-.f{position:absolute;border-radius:14px;overflow:hidden;box-shadow:0 30px 80px -20px rgba(0,0,0,.7),0 0 0 1px rgba(255,255,255,.1);background:#141414}
-.f iframe{border:0;width:100%;height:100%;display:block;background:#141414}
-.chip{display:inline-block;padding:4px 12px;border-radius:99px;background:rgba(255,255,255,.1);font-size:14px;margin-right:8px;color:#dfe4f5}
-</style>${inner}`
-const frame = (src, x, y, w, h) => `<div class="f" style="left:${x}px;top:${y}px;width:${w}px;height:${h}px"><iframe src="${src}.html"></iframe></div>`
-const title = (h, p) => `<div class="t"><h1>${h}</h1><p>${p}</p></div>`
+/* ---------- composition: an ink-black stage with one coloured glow per image, dot grid, grain and rim-lit glass frames ---------- */
+const GRAIN = `url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='220' height='220'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 .55 0'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>")`
+const stage = (a1, a2, w, h, inner, css = '') => `<!doctype html><meta charset=utf-8><style>
+*{box-sizing:border-box}body{margin:0;width:${w}px;height:${h}px;overflow:hidden;background:#05060a;color:#f3f4fa;font:16px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,sans-serif;position:relative}
+.bg{position:absolute;inset:0;background:radial-gradient(${w * 0.6}px ${h * 0.7}px at 4% -6%, ${a1}58, transparent 62%),radial-gradient(${w * 0.55}px ${h * 0.65}px at 104% 108%, ${a2}52, transparent 62%),radial-gradient(${w * 0.4}px ${h * 0.4}px at 62% 12%, #ffffff0c, transparent 70%),#05060a}
+.dots{position:absolute;inset:0;background-image:radial-gradient(rgba(255,255,255,.17) 1px,transparent 1.3px);background-size:26px 26px;-webkit-mask-image:linear-gradient(180deg,#000 0%,transparent 55%)}
+.grain{position:absolute;inset:0;background-image:${GRAIN};opacity:.07;mix-blend-mode:overlay}
+.f{position:absolute;border-radius:20px;padding:1.5px;background:linear-gradient(155deg,rgba(255,255,255,.6),rgba(255,255,255,.07) 38%,${a1}77);box-shadow:0 50px 110px -30px rgba(0,0,0,.95),0 0 130px -34px ${a1}88}
+.f>div{width:100%;height:100%;border-radius:18.5px;overflow:hidden;background:#141414}.f iframe{border:0;width:100%;height:100%;display:block}
+.eyebrow{display:inline-flex;align-items:center;gap:10px;padding:8px 15px;border-radius:99px;border:1px solid rgba(255,255,255,.16);background:rgba(255,255,255,.05);font:600 13px/1 ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:.16em;text-transform:uppercase;color:#d6d9ee}
+.eyebrow i{width:8px;height:8px;border-radius:50%;background:${a1};box-shadow:0 0 14px ${a1}}
+h1{font-size:64px;line-height:1.05;letter-spacing:-.028em;font-weight:720;margin:20px 0 14px}h1 em{font-style:normal;background:linear-gradient(90deg,${a1},${a2});-webkit-background-clip:text;background-clip:text;color:transparent}
+.sub{font-size:23px;line-height:1.35;color:#a9afc9;margin:0}
+.mk svg{width:100%;height:100%;display:block}
+.brand{position:absolute;display:flex;align-items:center;gap:12px;font-weight:650;font-size:21px;letter-spacing:-.01em;color:#e9ebf8}.brand svg{width:44px;height:44px}
+${css}
+</style><div class=bg></div><div class=dots></div><div class=grain></div>${inner}`
+const F = (src, x, y, w, h) => `<div class="f" style="left:${x}px;top:${y}px;width:${w}px;height:${h}px"><div><iframe src="${src}.html"></iframe></div></div>`
+const copy = (label, h1, sub, x = 72, y = 60, width = 1200) => `<div style="position:absolute;left:${x}px;top:${y}px;width:${width}px"><span class=eyebrow><i></i>${label}</span><h1>${h1}</h1><p class=sub>${sub}</p></div>`
+const brand = (x, y) => `<div class=brand style="left:${x}px;top:${y}px">${LOGO}<span>GitScope</span></div>`
 
+const A = { emerald: ['#19e6a0', '#1ea7ff'], violet: ['#9b6bff', '#ff5fd2'], cyan: ['#27d3ee', '#6a7bff'], amber: ['#ffb62e', '#ff4d6d'], lime: ['#b6f23a', '#19d6a0'], iris: ['#7c8cff', '#c46bff'] }
 const scenes = {
-  'screenshot-staging': page(title('Stage a line, a hunk or a whole file', 'VS Code’s gutter buttons and right-click choices, inside the Orca editor.') + frame('panel-changes', 64, 150, 420, 800) + frame('editor-work', 520, 150, 1016, 800)),
-  'screenshot-history': page(title('History with a graph, and every commit one click away', 'Expand a commit to see its files; open all of its changes in one tab.') + frame('panel-history', 64, 150, 420, 800) + frame('editor-commit', 520, 150, 1016, 800)),
-  'screenshot-pull-requests': page(title('Pull requests without leaving Orca', 'Review, comment, merge and open any commit from the conversation.') + frame('panel-prs', 64, 150, 420, 800) + frame('editor-pr', 520, 150, 1016, 800)),
-  'screenshot-create-pr': page(title('Create a pull request, with a searchable branch list', 'Every branch is one search away; commits expand to the files they touch.') + frame('panel-prform', 64, 150, 420, 800) + frame('editor-range', 520, 150, 1016, 800)),
-  'screenshot-stashes': page(title('Stashes and worktrees, the GitLens way', 'Apply or pop from one prompt, compare, rename, drop, and switch worktrees from the Repositories list.') + frame('panel-stash', 64, 150, 420, 800) + frame('editor-compare', 520, 150, 1016, 800))
+  'screenshot-staging': stage(...A.emerald, 1600, 1000, copy('Staging', 'Stage a <em>line</em>, a hunk, or a whole file', 'VS Code’s gutter buttons and right-click choices, inside Orca.') + brand(1330, 60) + F('panel-changes', 72, 285, 420, 665) + F('editor-work', 528, 285, 1000, 665)),
+  'screenshot-history': stage(...A.violet, 1600, 1000, copy('History', 'Every commit, <em>one click</em> away', 'A graph, Incoming and Outgoing, and GitLens’s full commit menu.') + brand(1330, 60) + F('editor-commit', 72, 300, 1000, 650) + F('panel-history', 1108, 250, 420, 700)),
+  'screenshot-pull-requests': stage(...A.cyan, 1600, 1000, copy('Pull requests', 'Review and merge <em>without leaving</em> Orca', 'The full conversation, reviewers, checks and commits, one tab away.') + brand(1330, 60) + F('panel-prs', 72, 250, 420, 700) + F('editor-pr', 528, 300, 1000, 650)),
+  'screenshot-stashes': stage(...A.amber, 1600, 1000, copy('Stashes &amp; worktrees', 'Stashes, <em>the GitLens way</em>', 'Apply or Pop from one prompt. Rename, drop, compare, copy the patch.') + brand(1330, 60) + F('editor-compare', 72, 300, 1000, 650) + F('panel-stash', 1108, 250, 420, 700)),
+  'screenshot-menu': stage(...A.lime, 1600, 1000, copy('Source Control menu', 'The full <em>••• menu</em>, and worktrees', 'Pull, push, branch, stash, tags and worktrees, grouped just as in VS Code.') + brand(1330, 60) + F('panel-menu', 72, 250, 420, 700) + F('editor-commit', 528, 300, 1000, 650)),
+  'screenshot-light': stage(...A.iris, 1600, 1000, copy('Light &amp; dark', 'Follows <em>Orca’s theme</em>', 'Colours, fonts and radii come from the host, so it never looks out of place.') + brand(1330, 60) + F('panel-changes-light', 72, 285, 420, 665) + F('editor-work-light', 528, 285, 1000, 665))
 }
 for (const [n, inner] of Object.entries(scenes)) writeFileSync(join(work, n + '.html'), inner)
 
-const cover = `<!doctype html><meta charset=utf-8><style>
-*{box-sizing:border-box}body{margin:0;width:1600px;height:1000px;overflow:hidden;${BG}color:#f1f3f9;font:16px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,sans-serif;position:relative}
-.mark{position:absolute;left:96px;top:190px;width:120px;height:120px}.mark svg{width:100%;height:100%}
-h1{position:absolute;left:92px;top:330px;margin:0;font-size:104px;letter-spacing:-.04em;font-weight:750}
-p{position:absolute;left:96px;top:470px;width:470px;margin:0;font-size:30px;line-height:1.32;color:#c3cae2}
-.chips{position:absolute;left:96px;top:690px;width:480px}.chip{display:inline-block;margin:0 10px 12px 0;padding:8px 18px;border-radius:99px;background:rgba(255,255,255,.1);font-size:21px;color:#e3e7f7}
-.f{position:absolute;border-radius:16px;overflow:hidden;box-shadow:0 40px 100px -20px rgba(0,0,0,.8),0 0 0 1px rgba(255,255,255,.12);background:#141414}.f iframe{border:0;width:100%;height:100%;display:block}
-</style><div class=mark>${LOGO}</div>
-<h1>GitScope</h1><p>VS Code-style source control, GitLens history and GitHub pull requests, in Orca’s sidebar.</p>
-<div class=chips><span class=chip>Stage lines &amp; hunks</span><span class=chip>Commit graph</span><span class=chip>Stashes</span><span class=chip>Pull requests</span><span class=chip>Worktrees</span></div>
-<div class=f style="left:800px;top:170px;width:760px;height:680px"><iframe src="editor-work.html"></iframe></div>
-<div class=f style="left:630px;top:90px;width:400px;height:820px"><iframe src="panel-changes.html"></iframe></div>`
-writeFileSync(join(work, 'cover.html'), cover)
+writeFileSync(join(work, 'cover.html'), stage(...A.iris, 1600, 1000, `
+<div class=mk style="position:absolute;left:96px;top:150px;width:150px;height:150px">${LOGO}</div>
+<h1 style="position:absolute;left:92px;top:300px;margin:0;font-size:112px;letter-spacing:-.035em">GitScope</h1>
+<p class=sub style="position:absolute;left:98px;top:450px;width:480px;font-size:30px">VS Code-style source control, GitLens history and GitHub pull requests, in Orca’s sidebar.</p>
+<div style="position:absolute;left:96px;top:690px;width:480px">${['Stage lines & hunks', 'Commit graph', 'Stashes', 'Pull requests', 'Worktrees'].map((t) => `<span class=eyebrow style="margin:0 10px 12px 0;font-size:15px;letter-spacing:.02em;text-transform:none">${t}</span>`).join('')}</div>
+${F('editor-work', 800, 170, 760, 680)}${F('panel-changes', 630, 90, 400, 820)}`))
 
-const icon = `<!doctype html><meta charset=utf-8><style>*{margin:0}body{width:512px;height:512px;overflow:hidden}svg{width:512px;height:512px;display:block}</style>${LOGO.replace('rx="116"', 'rx="0"').replace('rx="116"', 'rx="0"')}`
-writeFileSync(join(work, 'icon.html'), icon)
+writeFileSync(join(work, 'social.html'), stage(...A.iris, 1280, 640, `
+<div class=mk style="position:absolute;left:80px;top:90px;width:112px;height:112px">${LOGO}</div>
+<h1 style="position:absolute;left:76px;top:210px;margin:0;font-size:96px;letter-spacing:-.035em">GitScope</h1>
+<p class=sub style="position:absolute;left:80px;top:340px;width:560px;font-size:30px">Source control, history and pull requests for Orca.</p>
+${F('panel-changes', 740, 56, 440, 528)}`))
 
-const social = `<!doctype html><meta charset=utf-8><style>
-*{box-sizing:border-box}body{margin:0;width:1280px;height:640px;overflow:hidden;${BG}color:#f1f3f9;font:16px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,sans-serif;position:relative}
-.mark{position:absolute;left:80px;top:96px;width:104px;height:104px}.mark svg{width:100%;height:100%}
-h1{position:absolute;left:76px;top:218px;margin:0;font-size:104px;letter-spacing:-.04em;font-weight:750}
-p{position:absolute;left:80px;top:350px;width:560px;margin:0;font-size:30px;line-height:1.3;color:#c3cae2}
-.f{position:absolute;border-radius:16px;overflow:hidden;box-shadow:0 40px 100px -20px rgba(0,0,0,.75),0 0 0 1px rgba(255,255,255,.1);background:#141414}.f iframe{border:0;width:100%;height:100%;display:block}
-</style><div class=mark>${LOGO}</div><h1>GitScope</h1><p>Source control, history and pull requests for Orca.</p>
-<div class=f style="left:740px;top:56px;width:440px;height:528px"><iframe src="panel-changes.html"></iframe></div>`
-writeFileSync(join(work, 'social.html'), social)
+writeFileSync(join(work, 'icon.html'), `<!doctype html><meta charset=utf-8><style>*{margin:0}html,body{background:transparent}svg{width:512px;height:512px;display:block}</style>${LOGO}`)
 
-const shoot = (name, w, h, out, wait = 5000) => {
+const shoot = (name, w, h, out, wait = 5000, transparent = false) => {
   execFileSync(CHROME, ['--headless=new', '--disable-gpu', '--hide-scrollbars', '--allow-file-access-from-files', '--force-device-scale-factor=1',
+    ...(transparent ? ['--default-background-color=00000000'] : []),
     `--window-size=${w},${h}`, `--virtual-time-budget=${wait}`, `--screenshot=${join(root, 'assets', out)}`, 'file://' + join(work, name + '.html')], { stdio: 'ignore' })
   console.log('wrote assets/' + out)
 }
-shoot('icon', 512, 512, 'icon.png', 500)
+shoot('icon', 512, 512, 'icon.png', 500, true)
 shoot('cover', 1600, 1000, 'cover.png')
 shoot('social', 1280, 640, 'social-preview.png')
 for (const n of Object.keys(scenes)) shoot(n, 1600, 1000, n + '.png')
