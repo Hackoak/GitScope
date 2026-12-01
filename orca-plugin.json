@@ -1,9 +1,42 @@
 {
   "manifestVersion": 2,
-  "id": "source-control",
-  "name": "Source Control",
+  "id": "gitwise",
+  "name": "Gitwise",
   "version": "0.1.0",
-  "description": "A VS Code-style Source Control panel: staged and unstaged changes, commit, diffs, branches and sync.",
+  "description": "VS Code-style Source Control, GitLens-style history and GitHub pull requests in Orca's sidebar: stage single lines and hunks, browse a commit graph, manage stashes and worktrees, and create or review pull requests.",
+  "license": "MIT",
+  "icon": "assets/icon.png",
+  "cover": {
+    "path": "assets/cover.png",
+    "alt": "Gitwise panel in Orca showing a worktree list, a commit box, and staged and unstaged changes in a folder tree"
+  },
+  "screenshots": [
+    {
+      "path": "assets/screenshot-staging.png",
+      "caption": "Stage a line, a hunk or a whole file from the diff, with VS Code’s gutter buttons",
+      "alt": "A split diff of CheckoutForm.tsx with revert and stage buttons in the gutter, beside the Changes list"
+    },
+    {
+      "path": "assets/screenshot-history.png",
+      "caption": "A commit expands to its files; open all changes in one tab",
+      "alt": "The Commits list with one commit expanded to its files, beside that commit’s diff"
+    },
+    {
+      "path": "assets/screenshot-pull-requests.png",
+      "caption": "Pull requests: conversation, reviewers, checks and commits",
+      "alt": "The pull requests list beside a pull request page with its conversation"
+    },
+    {
+      "path": "assets/screenshot-create-pr.png",
+      "caption": "Create a pull request, picking Base and Merge from a searchable branch list",
+      "alt": "The Create Pull Request form with a branch dropdown filtered by the text rel, beside the files changed"
+    },
+    {
+      "path": "assets/screenshot-stashes.png",
+      "caption": "Stash actions from GitLens: Apply or Pop, Rename, Drop, Compare",
+      "alt": "A stash’s right-click menu, beside the stash compared with HEAD"
+    }
+  ],
   "engines": {
     "orca": ">=1.4.248"
   },
@@ -23,17 +56,29 @@
       {
         "id": "commit-diff",
         "title": "Commit Diff",
-        "extensions": [".scmdiff"],
+        "extensions": [
+          ".scmdiff"
+        ],
         "entry": "editor/commit-diff.html",
         "contentKind": "text",
         "priority": "default"
       }
     ],
-    "events": [{ "on": "workspace.changed" }]
+    "events": [
+      {
+        "on": "workspace.changed"
+      }
+    ]
   },
   "capabilities": [
-    { "kind": "workspace:read" },
-    { "kind": "workspace:write" },
-    { "kind": "storage:own" }
+    {
+      "kind": "workspace:read"
+    },
+    {
+      "kind": "workspace:write"
+    },
+    {
+      "kind": "storage:own"
+    }
   ]
 }
