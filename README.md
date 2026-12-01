@@ -1,8 +1,8 @@
-# Gitwise
+# GitScope
 
 VS Code-style Source Control, GitLens-style history and GitHub pull requests, in Orca's right sidebar.
 
-![Gitwise in Orca](assets/cover.png)
+![GitScope in Orca](assets/cover.png)
 
 ## What it does
 
@@ -24,7 +24,7 @@ VS Code-style Source Control, GitLens-style history and GitHub pull requests, in
 
 ## Install
 
-In Orca: **Settings → Plugins**, search for *Gitwise*, then **Install**. Or add the community marketplace
+In Orca: **Settings → Plugins**, search for *GitScope*, then **Install**. Or add the community marketplace
 `https://github.com/stablyai/orca-community-plugins.git` (ref `main`) first.
 
 ## Requirements and access
@@ -33,7 +33,7 @@ In Orca: **Settings → Plugins**, search for *Gitwise*, then **Install**. Or ad
 - For pull requests: the [GitHub CLI](https://cli.github.com) (`gh`), signed in.
 - For AI commit messages: GitHub Copilot CLI (`npm install -g @github/copilot`) or the Claude CLI.
 
-Gitwise runs with **full access** (`trusted-worker`): its worker is a Node.js process that runs `git`, `gh` and the AI CLIs as you, reads and writes the repositories of your open workspaces, and writes small diff stubs under `.git/orca-scm/`. It asks Orca for `workspace:read`, `workspace:write` and `storage:own`.
+GitScope runs with **full access** (`trusted-worker`): its worker is a Node.js process that runs `git`, `gh` and the AI CLIs as you, reads and writes the repositories of your open workspaces, and writes small diff stubs under `.git/orca-scm/`. It asks Orca for `workspace:read`, `workspace:write` and `storage:own`.
 
 Contributor avatars are fetched from Gravatar and GitHub only after you agree in the panel, and the only thing sent is a hash of each author's email address.
 
