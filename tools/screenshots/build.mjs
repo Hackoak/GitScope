@@ -285,21 +285,21 @@ editorHarness('editor-commit', { v: 1, workspaceId: 'w1', hash: H('b'), path: nu
 editorHarness('editor-pr', { v: 1, workspaceId: 'w1', kind: 'pr', number: 412 })
 editorHarness('editor-compare', { v: 1, workspaceId: 'w1', kind: 'compare', from: H('5'), fromLabel: 'stash@{0}', toLabel: 'HEAD', to: H('a') })
 
-/* ---------- composition: an ink-black stage with one coloured glow per image, dot grid, grain and rim-lit glass frames ---------- */
+/* ---------- composition: a warm cream paper stage with soft accent washes, dot grid, grain and dark window frames that pop ---------- */
 const GRAIN = `url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='220' height='220'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 .55 0'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>")`
 const stage = (a1, a2, w, h, inner, css = '') => `<!doctype html><meta charset=utf-8><style>
-*{box-sizing:border-box}body{margin:0;width:${w}px;height:${h}px;overflow:hidden;background:#05060a;color:#f3f4fa;font:16px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,sans-serif;position:relative}
-.bg{position:absolute;inset:0;background:radial-gradient(${w * 0.6}px ${h * 0.7}px at 4% -6%, ${a1}58, transparent 62%),radial-gradient(${w * 0.55}px ${h * 0.65}px at 104% 108%, ${a2}52, transparent 62%),radial-gradient(${w * 0.4}px ${h * 0.4}px at 62% 12%, #ffffff0c, transparent 70%),#05060a}
-.dots{position:absolute;inset:0;background-image:radial-gradient(rgba(255,255,255,.17) 1px,transparent 1.3px);background-size:26px 26px;-webkit-mask-image:linear-gradient(180deg,#000 0%,transparent 55%)}
-.grain{position:absolute;inset:0;background-image:${GRAIN};opacity:.07;mix-blend-mode:overlay}
-.f{position:absolute;border-radius:20px;padding:1.5px;background:linear-gradient(155deg,rgba(255,255,255,.6),rgba(255,255,255,.07) 38%,${a1}77);box-shadow:0 50px 110px -30px rgba(0,0,0,.95),0 0 130px -34px ${a1}88}
+*{box-sizing:border-box}body{margin:0;width:${w}px;height:${h}px;overflow:hidden;background:#f4ecdd;color:#231c12;font:16px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,sans-serif;position:relative}
+.bg{position:absolute;inset:0;background:radial-gradient(${w * 0.6}px ${h * 0.7}px at 4% -6%, ${a1}40, transparent 62%),radial-gradient(${w * 0.55}px ${h * 0.65}px at 104% 108%, ${a2}38, transparent 62%),radial-gradient(${w * 0.5}px ${h * 0.5}px at 60% 8%, #fffaf0, transparent 70%),linear-gradient(180deg,#f8f1e4,#efe5d1)}
+.dots{position:absolute;inset:0;background-image:radial-gradient(rgba(80,58,24,.22) 1px,transparent 1.3px);background-size:26px 26px;-webkit-mask-image:linear-gradient(180deg,#000 0%,transparent 55%)}
+.grain{position:absolute;inset:0;background-image:${GRAIN};opacity:.05;mix-blend-mode:multiply;filter:invert(1)}
+.f{position:absolute;border-radius:20px;padding:1.5px;background:linear-gradient(155deg,rgba(255,255,255,.55),rgba(60,44,20,.35) 40%,rgba(60,44,20,.55));box-shadow:0 40px 80px -28px rgba(70,48,16,.55),0 12px 28px -12px rgba(70,48,16,.35),0 0 100px -40px ${a1}}
 .f>div{width:100%;height:100%;border-radius:18.5px;overflow:hidden;background:#141414}.f iframe{border:0;width:100%;height:100%;display:block}
-.eyebrow{display:inline-flex;align-items:center;gap:10px;padding:8px 15px;border-radius:99px;border:1px solid rgba(255,255,255,.16);background:rgba(255,255,255,.05);font:600 13px/1 ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:.16em;text-transform:uppercase;color:#d6d9ee}
-.eyebrow i{width:8px;height:8px;border-radius:50%;background:${a1};box-shadow:0 0 14px ${a1}}
-h1{font-size:64px;line-height:1.05;letter-spacing:-.028em;font-weight:720;margin:20px 0 14px}h1 em{font-style:normal;background:linear-gradient(90deg,${a1},${a2});-webkit-background-clip:text;background-clip:text;color:transparent}
-.sub{font-size:23px;line-height:1.35;color:#a9afc9;margin:0}
+.eyebrow{display:inline-flex;align-items:center;gap:10px;padding:8px 15px;border-radius:99px;border:1px solid rgba(60,44,20,.2);background:rgba(255,255,255,.55);font:600 13px/1 ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:.16em;text-transform:uppercase;color:#5b4a2e}
+.eyebrow i{width:8px;height:8px;border-radius:50%;background:${a1};box-shadow:0 0 0 3px ${a1}33}
+h1{font-size:64px;line-height:1.05;letter-spacing:-.028em;font-weight:720;margin:20px 0 14px;color:#1f1810}h1 em{font-style:normal;background:linear-gradient(90deg,color-mix(in srgb,${a1} 62%,#1a1208),color-mix(in srgb,${a2} 62%,#1a1208));-webkit-background-clip:text;background-clip:text;color:transparent}
+.sub{font-size:23px;line-height:1.35;color:#6b5a40;margin:0}
 .mk svg{width:100%;height:100%;display:block}
-.brand{position:absolute;display:flex;align-items:center;gap:12px;font-weight:650;font-size:21px;letter-spacing:-.01em;color:#e9ebf8}.brand svg{width:44px;height:44px}
+.brand{position:absolute;display:flex;align-items:center;gap:12px;font-weight:650;font-size:21px;letter-spacing:-.01em;color:#2c2314}.brand svg{width:44px;height:44px}
 ${css}
 </style><div class=bg></div><div class=dots></div><div class=grain></div>${inner}`
 const F = (src, x, y, w, h) => `<div class="f" style="left:${x}px;top:${y}px;width:${w}px;height:${h}px"><div><iframe src="${src}.html"></iframe></div></div>`
