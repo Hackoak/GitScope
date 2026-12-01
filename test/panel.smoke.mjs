@@ -560,12 +560,13 @@ await click('[data-act="toggle"][data-key="commits"]')
 check(d.getElementById('commitsBody').classList.contains('hidden'), 'commits section collapses')
 
 // ---- worktree detection ----
-check(d.querySelectorAll('#repos .wt').length === 3, 'one row per worktree')
+// The top row is the repository itself (the main checkout); only linked worktrees are listed beneath it.
+check(d.querySelectorAll('#repos .wt').length === 2, 'the linked worktrees are listed under the repository row')
+check(d.querySelector('#repos .repo-row').textContent.includes('main') && d.querySelector('#repos .repo-row').dataset.act === 'openWorktree', 'the top row is the main checkout and can be clicked')
 check(d.querySelector('#repos .wt.cur').textContent.includes('topic'), 'current worktree is marked')
-check(d.querySelector('#repos .repo-row .wtag')?.textContent === 'worktree', 'linked worktree is tagged')
-check(d.querySelector('#repos .wt.off').textContent.includes('main'), 'a worktree with no Orca workspace is dimmed')
-await click('#repos .wt.off')
-check(!called('scm.worktreeOpen') && text().includes('not open in Orca'), 'unopened worktree cannot be switched to, and says why')
+check(d.querySelector('#repos .wt.cur [data-act="sync"]') && !d.querySelector('#repos .repo-row [data-act="sync"]'), 'the current worktree row carries the sync action')
+await click('#repos .repo-row')
+check(!called('scm.worktreeOpen') && text().includes('not open in Orca'), 'a main checkout with no Orca workspace cannot be switched to, and says why')
 await click('#repos .wt.cur')
 check(!called('scm.worktreeOpen'), 'clicking the current worktree does nothing')
 await click('#repos .wt[data-ws="w-other"]')
@@ -794,26 +795,26 @@ prCurrent = savedPrCurrent
 
   // Every worktree row has a More button; the current one opens the full menu, another one its own.
   const wtRows = [...d.querySelectorAll('#repos .row.wt')]
-  check(wtRows.length >= 2 && wtRows.every((r) => r.querySelector('[data-act="wtMenu"]')), 'every worktree row has a More button')
+  check(wtRows.length >= 2 && wtRows.every((r) => r.querySelector('[data-act="wtMenu"], [data-act="repoMenu"]')) && d.querySelector('#repos .repo-row [data-act="wtMenu"]'), 'every worktree row, and the repository row, has a More button')
   await click('#repos .row.wt:not(.cur) [data-act="wtMenu"]')
   check(menuTxt().includes('Pull') && menuTxt().includes('Fetch') && !menuTxt().includes('Clone'), 'another worktree gets its own short menu')
-  // Rows are main (index 0, not current), the current worktree, and a locked linked one (index 1 of the others).
-  await click('#repos .row.wt:not(.cur) [data-act="wtMenu"]', 0)
+  // The repository row is main; the other worktree rows are the current one and a locked linked one.
+  await click('#repos .repo-row [data-act="wtMenu"]')
   check(['Reveal in File Explorer', 'Copy Path'].every((t) => menuTxt().includes(t)) && !menuTxt().includes('Delete Worktree') && !menuTxt().includes('Unlock'), 'the main worktree can be revealed and copied, but not deleted or unlocked: ' + menuTxt())
   d.body.dispatchEvent(new w.MouseEvent('click', { bubbles: true }))
-  await click('#repos .row.wt:not(.cur) [data-act="wtMenu"]', 1)
+  await click('#repos .row.wt:not(.cur) [data-act="wtMenu"]')
   check(['Reveal in File Explorer', 'Copy Path', 'Unlock Worktree', 'Delete Worktree'].every((t) => menuTxt().includes(t)), 'a locked linked worktree can be revealed, copied, unlocked and deleted: ' + menuTxt())
   await click('#menu [data-menu="wtAct"][data-do="copyPath"]')
   check(called('scm.worktreeAction', (i) => i.action === 'copyPath' && i.path === '/r/other'), 'Copy Path names that worktree')
-  await click('#repos .row.wt:not(.cur) [data-act="wtMenu"]', 1); await click('#menu [data-menu="wtAct"][data-do="unlock"]')
+  await click('#repos .row.wt:not(.cur) [data-act="wtMenu"]'); await click('#menu [data-menu="wtAct"][data-do="unlock"]')
   check(called('scm.worktreeAction', (i) => i.action === 'unlock' && i.path === '/r/other'), 'Unlock Worktree')
   const removals = () => calls.filter(([n, x]) => n === 'scm.worktreeAction' && x.action === 'remove').length
-  await click('#repos .row.wt:not(.cur) [data-act="wtMenu"]', 1); await click('#menu [data-menu="wtRemove"]')
+  await click('#repos .row.wt:not(.cur) [data-act="wtMenu"]'); await click('#menu [data-menu="wtRemove"]')
   const before = removals()
   check(menuTxt().includes('Delete the worktree feat/y'), 'Delete Worktree… names the worktree in its question')
   await click('#menu [data-menu="confirmYes"]')
   check(removals() === before + 1 && called('scm.worktreeAction', (i) => i.action === 'remove' && i.path === '/r/other'), 'Delete Worktree removes it only after confirming')
-  await click('#repos .row.wt.cur [data-act="wtMenu"]')
+  await click('#repos .row.wt.cur [data-act="repoMenu"]')
   check(menuTxt().includes('Clone…') && menuTxt().includes('Show Git Output'), 'the current worktree opens the full menu')
   d.body.dispatchEvent(new w.MouseEvent('click', { bubbles: true }))
 
