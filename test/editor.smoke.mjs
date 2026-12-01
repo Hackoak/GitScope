@@ -323,6 +323,8 @@ const stub = (path) => JSON.stringify({ v: 1, workspaceId: 'w1', hash: HASH, pat
   // Timeline entries, like GitHub's.
   const tlText = d.querySelector('.timeline').textContent
   check(d.querySelectorAll('.timeline .row.commit').length === 1 && tlText.includes('first change') && tlText.includes('abcdef1'), 'commits appear in the timeline with subject and hash')
+  await t.click('.timeline .row.commit')
+  check(called(t, 'scm.commitDiffOpen').some(([, i]) => i.hash === 'abcdef1234'), 'clicking a commit in the conversation opens its full diff')
   check(tlText.includes('ada marked this pull request as draft') && tlText.includes('zed merged commit 02c121d into main'), 'events read as sentences')
   check(tlText.includes('Looks good to me') && d.querySelector('.timeline .card .md strong')?.textContent === 'good', 'comments render Markdown')
   check(tlText.includes('approved these changes') && tlText.includes('src/a.ts:4') && tlText.includes('nit'), 'reviews show their verdict and line comments')
@@ -331,6 +333,8 @@ const stub = (path) => JSON.stringify({ v: 1, workspaceId: 'w1', hash: HASH, pat
   // Commits tab.
   await t.click('[data-tab="commits"]')
   check(d.querySelectorAll('.row.commit').length === 1 && d.querySelector('.row.commit').textContent.includes('abcdef1'), 'the Commits tab lists the commits')
+  await t.click('.row.commit')
+  check(called(t, 'scm.commitDiffOpen').some(([, i]) => i.hash === 'abcdef1234'), 'clicking a commit in the Commits tab opens its full diff')
 
   // Files tab: loads on demand, split from one whole-PR diff.
   await t.click('[data-tab="files"]')

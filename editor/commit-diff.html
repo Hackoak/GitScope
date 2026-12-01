@@ -128,6 +128,7 @@
   .row.ev { color: var(--orca-foreground); } .row .subj { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   /* In the conversation, commits sit one step in from the events around them, as on GitHub. */
   .timeline.conv .row.commit { padding-left: 32px; }
+  .row.commit.open { cursor: pointer; } .row.commit.open:hover .subj, .row.commit.open:hover .hash { text-decoration: underline; }
   .row.commit .hash { color: var(--orca-primary, #7aa2d8); } .row.commit:hover { background: var(--hover); border-radius: 4px; }
   .mergebox, .review-box, .composer { border: 1px solid var(--line); border-radius: 8px; padding: 12px; margin: 10px 0; }
   .mb-row { display: flex; align-items: center; gap: 12px; }
@@ -608,7 +609,7 @@ function commentCard(author, at, bodyMd, extra = '', headExtra = '') {
 
 function eventHTML(e) {
   if (e.kind === 'commit') {
-    return `<div class="row commit"><span class="ic">${ICONS.commit}</span>${avatar(e.author)}<span class="grow subj" title="${esc(e.subject)}">${esc(e.subject)}</span><span class="hash">${esc(e.short)}</span>${when(e.at)}</div>`
+    return `<div class="row commit open" data-act="openCommit" data-hash="${esc(e.oid || '')}" title="Open this commit's changes"><span class="ic">${ICONS.commit}</span>${avatar(e.author)}<span class="grow subj" title="${esc(e.subject)}">${esc(e.subject)}</span><span class="hash">${esc(e.short)}</span>${when(e.at)}</div>`
   }
   if (e.kind === 'comment') return commentCard(e.author, e.at, e.body.trim() ? md(e.body) : '<div class="dim">No content.</div>', reactionsHTML(e.reactions), 'commented')
   if (e.kind === 'review') {
@@ -722,7 +723,7 @@ function conversationHTML() {
 function commitsHTML() {
   const list = state.pr.commits
   if (!list.length) return '<div class="note">No commits.</div>'
-  return `<div class="timeline">${list.map((c) => `<div class="row commit"><span class="ic">${ICONS.commit}</span>${avatar(c.author)}<span class="grow subj" title="${esc(c.subject)}">${esc(c.subject)}</span><span class="hash">${esc(c.short)}</span>${when(c.date)}</div>`).join('')}</div>`
+  return `<div class="timeline">${list.map((c) => `<div class="row commit open" data-act="openCommit" data-hash="${esc(c.oid || '')}" title="Open this commit's changes"><span class="ic">${ICONS.commit}</span>${avatar(c.author)}<span class="grow subj" title="${esc(c.subject)}">${esc(c.subject)}</span><span class="hash">${esc(c.short)}</span>${when(c.date)}</div>`).join('')}</div>`
 }
 
 function filesHTML() {
@@ -1042,6 +1043,14 @@ document.addEventListener('click', async (e) => {
   if (act_) {
     const a = act_.dataset.act
     if (a === 'refresh') { show(state.stub); return }
+    if (a === 'openCommit') {
+      // The full diff of that commit opens in its own tab, the same viewer the Commits list uses.
+      const hash = act_.dataset.hash
+      if (!hash) return
+      try { await request('scm.commitDiffOpen', { hash }) }
+      catch (err) { state.notice = { error: true, text: /bad object|not a valid|Not a valid/i.test(errText(err)) ? 'This commit is not in your local repository yet. Fetch or check out the pull request branch, then try again.' : errText(err) }; render() }
+      return
+    }
     if (a === 'copyLink') {
       try { await request('scm.copy', { text: state.pr.pr.url }); toast('Link copied') } catch (err) { state.notice = { error: true, text: errText(err) } }
       render(); return
