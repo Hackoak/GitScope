@@ -328,7 +328,8 @@
 
   /* Worktrees under the repository row, and folders in the tree view. */
   .wt { padding-left: 40px; cursor: pointer; }
-  .wt.cur { background: var(--hover); }
+  .wt.cur, .repo-row.cur { background: var(--hover); }
+  .repo-row[data-act] { cursor: pointer; } .branch-btn.static { cursor: inherit; }
   .wt.off { opacity: .55; cursor: default; }
   .wt .wtname { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
   .wt .wtdir { color: var(--dim); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0; }
@@ -896,14 +897,21 @@ function renderRepos(s) {
   const curWt = wts.find((w) => w.isCurrent)
   let h = secHeader('repos', 'Repositories', wts.length > 1 ? `<span class="pill">${wts.length}</span>` : '')
   if (open) {
-    // A linked worktree is a separate checkout of the same repository; say so, since the name alone would not.
-    const linkedTag = curWt && !curWt.isMain ? `<span class="wtag" title="${esc(curWt.path)}">worktree</span>` : ''
-    h += `<div class="row repo-row">${icon('repo')}<span class="name">${esc(state.ws.repo || state.ws.name)}</span>${linkedTag}` +
-      `<button class="branch-btn" data-act="branchMenu" title="Switch branch">${icon('branch')}<span>${esc(s.branch || 'HEAD (detached)')}</span></button>` +
-      `<span class="grow"></span>` +
-      `<span class="tools">` +
-      `<button class="ibtn ${state.syncing ? 'spin' : ''}" title="${esc(syncTitle)}" data-act="sync">${icon('refresh')}${counts ? `<span class="txtbtn">${esc(counts)}</span>` : ''}</button>` +
-      prCreateButton(s) + btn('branchPlus', 'New branch', 'newBranch') + btn('more', 'More', 'repoMenu') + `</span></div>` + worktreesHTML()
+    // As in VS Code: the top row is the repository itself (the main checkout, where the repository lives) and a click on it
+    // shows that checkout; the linked worktrees sit under it. The one Orca is showing is highlighted and carries the actions.
+    const main = wts.find((w) => w.isMain) || curWt
+    const mainIsCurrent = !main || main.isCurrent
+    const tools = `<button class="ibtn ${state.syncing ? 'spin' : ''}" title="${esc(syncTitle)}" data-act="sync">${icon('refresh')}${counts ? `<span class="txtbtn">${esc(counts)}</span>` : ''}</button>` +
+      prCreateButton(s) + btn('branchPlus', 'New branch', 'newBranch')
+    const mainAttrs = main ? `data-act="openWorktree" data-ws="${esc(main.workspaceId || '')}" data-current="${main.isCurrent ? 1 : 0}" title="${esc(main.path + '\nMain working tree (the original checkout)')}"` : ''
+    const branchLabel = mainIsCurrent
+      ? `<button class="branch-btn" data-act="branchMenu" title="Switch branch">${icon('branch')}<span>${esc(s.branch || 'HEAD (detached)')}</span></button>`
+      : `<span class="branch-btn static">${icon('branch')}<span>${esc(main.branch || 'detached @' + main.head)}</span></span>`
+    const moreMain = mainIsCurrent ? btn('more', 'More', 'repoMenu')
+      : (main.changes ? `<span class="pill" title="${main.changes} uncommitted change${main.changes === 1 ? '' : 's'}">${main.changes}</span>` : '') +
+        btn('more', 'More', 'wtMenu', `data-ws="${esc(main.workspaceId || '')}" data-current="0" data-path="${esc(main.path)}" data-name="${esc(main.branch || main.name)}" data-main="1"`)
+    h += `<div class="row repo-row ${mainIsCurrent ? 'cur' : ''}" ${mainAttrs}>${icon('repo')}<span class="name">${esc(state.ws.repo || state.ws.name)}</span>${branchLabel}` +
+      `<span class="grow"></span><span class="tools">${mainIsCurrent ? tools : ''}${moreMain}</span></div>` + worktreesHTML(tools)
   }
   setHTML($('repos'), h)
 }
@@ -916,9 +924,10 @@ function prCreateButton(s) {
 }
 
 /** One row per git worktree of this repository; a click shows that worktree's Orca workspace. */
-function worktreesHTML() {
-  const list = state.worktrees
-  if (list.length < 2) return ''
+function worktreesHTML(tools) {
+  // The main checkout is the repository row above; only linked worktrees are listed here.
+  const list = state.worktrees.filter((w) => !w.isMain)
+  if (!list.length) return ''
   return list.map((w) => {
     const usable = w.isCurrent || !!w.workspaceId
     const label = w.branch || 'detached @' + w.head
@@ -926,8 +935,8 @@ function worktreesHTML() {
     return `<div class="row wt ${w.isCurrent ? 'cur' : ''} ${usable ? '' : 'off'}" data-act="openWorktree" data-ws="${esc(w.workspaceId || '')}" data-current="${w.isCurrent ? 1 : 0}" title="${esc(tip)}">` +
       `<span class="ficon">${icon('branch')}</span><span class="wtname">${esc(label)}</span><span class="wtdir">${esc(w.name)}</span>` +
       (w.locked ? '<span class="wtag">locked</span>' : '') +
-      (w.changes ? `<span class="pill" title="${w.changes} uncommitted change${w.changes === 1 ? '' : 's'}">${w.changes}</span>` : '') + (w.isCurrent ? `<span class="wtcheck">${icon('check')}</span>` : '') +
-      btn('more', 'More', 'wtMenu', `data-ws="${esc(w.workspaceId || '')}" data-current="${w.isCurrent ? 1 : 0}" data-path="${esc(w.path)}" data-name="${esc(w.branch || w.name)}" data-locked="${w.locked ? 1 : ''}" data-main="${w.isMain ? 1 : ''}"`) + '</div>'
+      (w.changes ? `<span class="pill" title="${w.changes} uncommitted change${w.changes === 1 ? '' : 's'}">${w.changes}</span>` : '') + (w.isCurrent ? `<span class="wtcheck">${icon('check')}</span>` + tools : '') +
+      (w.isCurrent ? btn('more', 'More', 'repoMenu') : btn('more', 'More', 'wtMenu', `data-ws="${esc(w.workspaceId || '')}" data-current="0" data-path="${esc(w.path)}" data-name="${esc(w.branch || w.name)}" data-locked="${w.locked ? 1 : ''}" data-main=""`)) + '</div>'
   }).join('')
 }
 
