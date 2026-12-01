@@ -322,7 +322,7 @@ writeFileSync(join(work, 'cover.html'), stage(...A.iris, 1600, 1000, `
 <h1 style="position:absolute;left:92px;top:300px;margin:0;font-size:112px;letter-spacing:-.035em">GitScope</h1>
 <p class=sub style="position:absolute;left:98px;top:450px;width:480px;font-size:30px">VS Code-style source control, GitLens history and GitHub pull requests, in Orca’s sidebar.</p>
 <div style="position:absolute;left:96px;top:690px;width:480px">${['Stage lines & hunks', 'Commit graph', 'Stashes', 'Pull requests', 'Worktrees'].map((t) => `<span class=eyebrow style="margin:0 10px 12px 0;font-size:15px;letter-spacing:.02em;text-transform:none">${t}</span>`).join('')}</div>
-${F('editor-work', 800, 170, 760, 680)}${F('panel-changes', 630, 90, 400, 820)}`))
+${F('editor-work', 800, 170, 760, 680)}${F('panel-changes', 630, 90, 400, 820)}`, '.grain{display:none}'))
 
 writeFileSync(join(work, 'social.html'), stage(...A.iris, 1280, 640, `
 <div class=mk style="position:absolute;left:80px;top:90px;width:112px;height:112px">${LOGO}</div>
