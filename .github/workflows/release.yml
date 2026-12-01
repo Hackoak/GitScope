@@ -1,0 +1,47 @@
+name: Release
+
+# Publishes a GitHub release for every vX.Y.Z tag that has none, with that version's
+# changelog section as the notes. It never creates or moves a tag.
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+    branches: [main]
+    paths: ['.github/workflows/release.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Publish missing releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for tag in $(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=version:refname); do
+            if gh release view "$tag" >/dev/null 2>&1; then
+              echo "$tag: already released"
+              continue
+            fi
+            version="${tag#v}"
+            notes="$RUNNER_TEMP/$tag.md"
+            awk -v head="## [$version]" '
+              index($0, head) == 1 { found = 1; next }
+              found && /^(## \[|\[[^]]+\]: )/ { exit }
+              found' CHANGELOG.md > "$notes"
+            if ! grep -q '[^[:space:]]' "$notes"; then
+              echo "::error::CHANGELOG.md has no section for $version"
+              exit 1
+            fi
+            printf '\n### Install\n\n```sh\norca plugin install %s@%s\n```\n' "$GITHUB_REPOSITORY" "$tag" >> "$notes"
+            gh release create "$tag" --verify-tag --title "GitScope $version" --notes-file "$notes"
+          done
