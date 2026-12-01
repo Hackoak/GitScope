@@ -1,0 +1,42 @@
+name: Bug report
+description: Something does not work as expected
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, and what you saw instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: "1. Open a workspace\n2. ...\n3. ..."
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: GitScope version
+      placeholder: 0.1.0
+    validations:
+      required: true
+  - type: input
+    id: orca
+    attributes:
+      label: Orca version and OS
+      placeholder: "Orca 1.4.x on macOS 15"
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Output of `orca plugin logs <plugin id>`, or the error shown in the panel. Remove anything private.
+      render: shell
+  - type: textarea
+    id: extra
+    attributes:
+      label: Screenshots or anything else

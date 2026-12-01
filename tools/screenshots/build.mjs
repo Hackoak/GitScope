@@ -17,6 +17,7 @@ const work = join(tmpdir(), 'gitscope-shots')
 rmSync(work, { recursive: true, force: true }); mkdirSync(work, { recursive: true })
 mkdirSync(join(root, 'assets'), { recursive: true })
 
+const LOGO = readFileSync(join(root, 'assets', 'logo.svg'), 'utf8').replace(/<\?xml[^>]*>/, '')
 const H = (c) => c.repeat(40)
 const NOW = Math.floor(Date.now() / 1000)
 const ago = (m) => NOW - m * 60
@@ -278,20 +279,30 @@ for (const [n, inner] of Object.entries(scenes)) writeFileSync(join(work, n + '.
 
 const cover = `<!doctype html><meta charset=utf-8><style>
 *{box-sizing:border-box}body{margin:0;width:1600px;height:1000px;overflow:hidden;${BG}color:#f1f3f9;font:16px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,sans-serif;position:relative}
-h1{position:absolute;left:96px;top:300px;margin:0;font-size:120px;letter-spacing:-.04em;font-weight:750}
-p{position:absolute;left:100px;top:450px;width:640px;margin:0;font-size:32px;line-height:1.3;color:#c3cae2}
-.chips{position:absolute;left:100px;top:640px;width:640px}.chip{display:inline-block;margin:0 10px 12px 0;padding:8px 18px;border-radius:99px;background:rgba(255,255,255,.1);font-size:21px;color:#e3e7f7}
-.f{position:absolute;border-radius:16px;overflow:hidden;box-shadow:0 40px 100px -20px rgba(0,0,0,.75),0 0 0 1px rgba(255,255,255,.1);background:#141414}.f iframe{border:0;width:100%;height:100%;display:block}
-.mark{position:absolute;left:96px;top:170px;width:104px;height:104px;border-radius:26px;background:linear-gradient(135deg,#7c9cff,#9b6dff);display:grid;place-items:center}
-</style><div class=mark><svg width=64 height=64 viewBox="0 0 24 24" fill=none stroke=#fff stroke-width=2 stroke-linecap=round stroke-linejoin=round><circle cx=6 cy=5 r=2.2 /><circle cx=6 cy=19 r=2.2 /><circle cx=18 cy=8 r=2.2 /><path d="M6 7.2v9.6M18 10.2c0 4-4 4.8-12 6.8" /></svg></div>
+.mark{position:absolute;left:96px;top:190px;width:120px;height:120px}.mark svg{width:100%;height:100%}
+h1{position:absolute;left:92px;top:330px;margin:0;font-size:104px;letter-spacing:-.04em;font-weight:750}
+p{position:absolute;left:96px;top:470px;width:470px;margin:0;font-size:30px;line-height:1.32;color:#c3cae2}
+.chips{position:absolute;left:96px;top:690px;width:480px}.chip{display:inline-block;margin:0 10px 12px 0;padding:8px 18px;border-radius:99px;background:rgba(255,255,255,.1);font-size:21px;color:#e3e7f7}
+.f{position:absolute;border-radius:16px;overflow:hidden;box-shadow:0 40px 100px -20px rgba(0,0,0,.8),0 0 0 1px rgba(255,255,255,.12);background:#141414}.f iframe{border:0;width:100%;height:100%;display:block}
+</style><div class=mark>${LOGO}</div>
 <h1>GitScope</h1><p>VS Code-style source control, GitLens history and GitHub pull requests, in Orca’s sidebar.</p>
 <div class=chips><span class=chip>Stage lines &amp; hunks</span><span class=chip>Commit graph</span><span class=chip>Stashes</span><span class=chip>Pull requests</span><span class=chip>Worktrees</span></div>
-<div class=f style="left:820px;top:90px;width:700px;height:820px"><iframe src="panel-changes.html"></iframe></div>`
+<div class=f style="left:800px;top:170px;width:760px;height:680px"><iframe src="editor-work.html"></iframe></div>
+<div class=f style="left:630px;top:90px;width:400px;height:820px"><iframe src="panel-changes.html"></iframe></div>`
 writeFileSync(join(work, 'cover.html'), cover)
 
-const icon = `<!doctype html><meta charset=utf-8><style>*{margin:0}body{width:512px;height:512px;background:linear-gradient(135deg,#6f8cff,#a066ff);display:grid;place-items:center}</style>
-<svg width=300 height=300 viewBox="0 0 24 24" fill=none stroke=#fff stroke-width=1.9 stroke-linecap=round stroke-linejoin=round><circle cx=6 cy=5 r=2.2 /><circle cx=6 cy=19 r=2.2 /><circle cx=18 cy=8 r=2.2 /><path d="M6 7.2v9.6M18 10.2c0 4-4 4.8-12 6.8" /></svg>`
+const icon = `<!doctype html><meta charset=utf-8><style>*{margin:0}body{width:512px;height:512px;overflow:hidden}svg{width:512px;height:512px;display:block}</style>${LOGO.replace('rx="116"', 'rx="0"').replace('rx="116"', 'rx="0"')}`
 writeFileSync(join(work, 'icon.html'), icon)
+
+const social = `<!doctype html><meta charset=utf-8><style>
+*{box-sizing:border-box}body{margin:0;width:1280px;height:640px;overflow:hidden;${BG}color:#f1f3f9;font:16px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,sans-serif;position:relative}
+.mark{position:absolute;left:80px;top:96px;width:104px;height:104px}.mark svg{width:100%;height:100%}
+h1{position:absolute;left:76px;top:218px;margin:0;font-size:104px;letter-spacing:-.04em;font-weight:750}
+p{position:absolute;left:80px;top:350px;width:560px;margin:0;font-size:30px;line-height:1.3;color:#c3cae2}
+.f{position:absolute;border-radius:16px;overflow:hidden;box-shadow:0 40px 100px -20px rgba(0,0,0,.75),0 0 0 1px rgba(255,255,255,.1);background:#141414}.f iframe{border:0;width:100%;height:100%;display:block}
+</style><div class=mark>${LOGO}</div><h1>GitScope</h1><p>Source control, history and pull requests for Orca.</p>
+<div class=f style="left:740px;top:56px;width:440px;height:528px"><iframe src="panel-changes.html"></iframe></div>`
+writeFileSync(join(work, 'social.html'), social)
 
 const shoot = (name, w, h, out, wait = 5000) => {
   execFileSync(CHROME, ['--headless=new', '--disable-gpu', '--hide-scrollbars', '--allow-file-access-from-files', '--force-device-scale-factor=1',
@@ -300,4 +311,5 @@ const shoot = (name, w, h, out, wait = 5000) => {
 }
 shoot('icon', 512, 512, 'icon.png', 500)
 shoot('cover', 1600, 1000, 'cover.png')
+shoot('social', 1280, 640, 'social-preview.png')
 for (const n of Object.keys(scenes)) shoot(n, 1600, 1000, n + '.png')

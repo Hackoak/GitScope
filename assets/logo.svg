@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="GitScope">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#4f63ff"/>
+      <stop offset="1" stop-color="#9b5cff"/>
+    </linearGradient>
+    <linearGradient id="shine" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fff" stop-opacity=".22"/>
+      <stop offset=".55" stop-color="#fff" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="116" fill="url(#bg)"/>
+  <rect width="512" height="512" rx="116" fill="url(#shine)"/>
+  <g fill="none" stroke="#fff" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="232" cy="232" r="132" stroke-width="30" fill="#ffffff" fill-opacity=".10"/>
+    <path d="M334 334 410 410" stroke-width="38"/>
+    <path d="M200 168V296" stroke-width="22"/>
+    <path d="M200 262C200 226 270 242 270 204" stroke-width="22"/>
+  </g>
+  <g fill="#fff">
+    <circle cx="200" cy="168" r="23"/>
+    <circle cx="200" cy="296" r="23"/>
+    <circle cx="270" cy="198" r="23"/>
+  </g>
+</svg>
