@@ -1113,5 +1113,56 @@ check(called('scm.commit', (i) => i.message === 'hello'), 'commit request')
   await click('[data-act="reloadPrs"]'); await tick(); await tick()
   check(!d.querySelector('#prs .prproblem') && !!d.querySelector('#prs .prtabs'), 'once access works the list and tabs return')
 }
+
+{
+  // Lower-pane resize sash sits directly above #bottom (replacing the old bottom-of-commits handle),
+  // drags upward to grow without the old 520px/60vh cap, resets on double-click, and hides when all lower sections collapse.
+  const app = d.getElementById('app')
+  const sash = d.getElementById('bottomSash')
+  const bottom = d.getElementById('bottom')
+  check(sash && sash.previousElementSibling === d.getElementById('top') && sash.nextElementSibling === bottom, 'resize sash sits between #top and #bottom')
+  check(!d.querySelector('.chandle'), 'old bottom-of-commits drag handle is removed')
+
+  // Ensure Commits is open so #bottom is resizable.
+  if (d.querySelector('#commitsBody')?.classList.contains('hidden')) await click('[data-act="toggle"][data-key="commits"]')
+  check(!app.classList.contains('bottom-collapsed'), 'bottom-collapsed is off while Commits is open')
+
+  const readH = () => parseInt(app.style.getPropertyValue('--bottom-h'), 10)
+  const startH = readH()
+  sash.dispatchEvent(new w.MouseEvent('mousedown', { bubbles: true, clientY: 400 }))
+  d.dispatchEvent(new w.MouseEvent('mousemove', { bubbles: true, clientY: 280 }))
+  d.dispatchEvent(new w.MouseEvent('mouseup', { bubbles: true, clientY: 280 }))
+  await tick()
+  check(readH() === startH + 120, `dragging the sash upward grows --bottom-h by 120px (got ${readH()} vs ${startH + 120})`)
+  check(called('storage.set', (i) => i.key === 'bottomHeight' && i.value === startH + 120), 'dragged bottomHeight is persisted')
+
+  // Dragging downward shrinks it and respects the minimum bound.
+  sash.dispatchEvent(new w.MouseEvent('mousedown', { bubbles: true, clientY: 200 }))
+  d.dispatchEvent(new w.MouseEvent('mousemove', { bubbles: true, clientY: 900 }))
+  d.dispatchEvent(new w.MouseEvent('mouseup', { bubbles: true, clientY: 900 }))
+  await tick()
+  check(readH() === 96, `dragging far downward clamps to 96px (got ${readH()})`)
+
+  // Double-click resets to the default height.
+  sash.dispatchEvent(new w.MouseEvent('dblclick', { bubbles: true }))
+  await tick()
+  check(readH() === 400, `double-clicking the sash resets to 400px (got ${readH()})`)
+
+  // Keyboard resize: ArrowUp grows, ArrowDown shrinks.
+  sash.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }))
+  check(readH() === 424, `ArrowUp grows --bottom-h by 24px (got ${readH()})`)
+  sash.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'ArrowDown', shiftKey: true, bubbles: true }))
+  check(readH() === 376, `Shift+ArrowDown shrinks --bottom-h by 48px (got ${readH()})`)
+
+  // Collapsing every lower section switches #app to bottom-collapsed so #top reclaims all space.
+  if (!d.getElementById('commitsBody')?.classList.contains('hidden')) await click('[data-act="toggle"][data-key="commits"]')
+  if (d.querySelector('#stashes .stashrow, #stashes .quiet')) await click('[data-act="toggle"][data-key="stashes"]')
+  if (d.querySelector('#prs .prtabs, #prs .prproblem, #prs .quiet')) await click('[data-act="toggle"][data-key="prs"]')
+  if (d.querySelector('#graph .grow-row, #graph .quiet')) await click('[data-act="toggle"][data-key="graph"]')
+  if (d.querySelector('#explorer .tabs')) await click('[data-act="toggle"][data-key="explorer"]')
+  check(app.classList.contains('bottom-collapsed'), 'collapsing every lower section sets bottom-collapsed')
+  await click('[data-act="toggle"][data-key="commits"]')
+  check(!app.classList.contains('bottom-collapsed') && d.getElementById('commits').classList.contains('open'), 're-opening Commits clears bottom-collapsed and expands #commits')
+}
 console.log(errors.length ? errors.join('\n') : `panel smoke OK (${calls.length} requests)`)
 process.exit(errors.length ? 1 : 0)
