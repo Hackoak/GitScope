@@ -248,6 +248,87 @@
      (a fixed dark fill made the text unreadable on a light theme). */
   :root:root { --add-bg: color-mix(in srgb, #3fb950 20%, var(--orca-background, #141414)); --del-bg: color-mix(in srgb, #f85149 22%, var(--orca-background, #141414));
                --add-hl: color-mix(in srgb, #3fb950 40%, var(--orca-background, #141414)); --del-hl: color-mix(in srgb, #f85149 42%, var(--orca-background, #141414)); }
+
+  /* ---- conflict editor: VS Code's merge-conflict decorations and CodeLens, drawn with Orca's theme ---- */
+  :root {
+    /* VS Code's own defaults: current #40C8AE, incoming #40A6FF, common ancestor grey. Mixed into Orca's background. */
+    --cur: #40c8ae; --inc: #40a6ff; --anc: #8b8b8b;
+    --cur-h: color-mix(in srgb, var(--cur) 42%, var(--orca-background)); --cur-b: color-mix(in srgb, var(--cur) 16%, var(--orca-background));
+    --inc-h: color-mix(in srgb, var(--inc) 42%, var(--orca-background)); --inc-b: color-mix(in srgb, var(--inc) 16%, var(--orca-background));
+    --anc-h: color-mix(in srgb, var(--anc) 34%, var(--orca-background)); --anc-b: color-mix(in srgb, var(--anc) 14%, var(--orca-background));
+  }
+  .cx-bar { position: sticky; top: 0; z-index: 3; display: flex; align-items: center; gap: 8px; padding: 6px 14px 6px 20px;
+            background: var(--orca-background); border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+  .cx-bar .name { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; max-width: 40%; }
+  .cx-bar .dir { color: var(--dim); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 1; }
+  .cx-bar .count { color: var(--dim); font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .cx-bar .count.done { color: var(--add); }
+  .ib { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; border-radius: 5px; color: var(--orca-foreground); }
+  .ib:hover:not([disabled]) { background: var(--hover); } .ib[disabled] { opacity: .35; cursor: default; }
+  .btn[disabled] { opacity: .45; cursor: default; }
+  .btn.primary { background: var(--orca-primary, #3794ff); border-color: var(--orca-primary, #3794ff); color: var(--orca-primary-foreground, #fff); }
+  .btn.primary:hover:not([disabled]) { filter: brightness(1.08); background: var(--orca-primary, #3794ff); }
+  .cx-bar .end { display: flex; align-items: center; gap: 8px; margin-left: auto; flex: none; }
+  .cx-bar .sep-v { width: 1px; height: 16px; background: var(--line); margin: 0 2px; }
+  .mx .ph .hash { display: inline-flex; align-items: center; gap: 4px; color: var(--dim); font-family: var(--mono); }
+  .mx .ph .ib { width: 22px; height: 22px; color: var(--dim); } .mx .ph .ib:hover { color: var(--orca-foreground); }
+  .mx .ph .ib svg { width: 15px; height: 15px; }
+  .remain { font-size: 12px; color: var(--dim); padding: 2px 6px; border-radius: 4px; }
+  button.remain:hover { color: var(--orca-foreground); background: var(--hover); }
+  .remain.done { color: var(--add); }
+  .cx-kind { font-size: 11px; color: var(--mod); border: 1px solid color-mix(in srgb, var(--mod) 45%, transparent); border-radius: 9px; padding: 0 7px; white-space: nowrap; }
+  .cx-banner { margin: 10px 20px 0; padding: 7px 10px; border-radius: 6px; border: 1px solid var(--line); background: var(--hover); display: flex; align-items: center; gap: 10px; }
+  .cx-banner.ok { border-color: color-mix(in srgb, var(--add) 45%, transparent); background: color-mix(in srgb, var(--add) 10%, var(--orca-background)); }
+  .cx-banner .grow { min-width: 0; }
+
+  table.cx { border-collapse: collapse; width: 100%; font: 12px/1.6 var(--mono); table-layout: fixed; margin-bottom: 40px; }
+  table.cx td { padding: 0 10px; white-space: pre-wrap; overflow-wrap: anywhere; vertical-align: top; }
+  table.cx td.no { width: 52px; text-align: right; color: var(--dim); opacity: .75; user-select: none; padding: 0 8px 0 0; white-space: pre; }
+  table.cx td.code { user-select: text; }
+  tr.cur-h td { background: var(--cur-h); } tr.cur td { background: var(--cur-b); }
+  tr.inc-h td { background: var(--inc-h); } tr.inc td { background: var(--inc-b); }
+  tr.anc-h td { background: var(--anc-h); } tr.anc td { background: var(--anc-b); }
+  tr.split td { background: color-mix(in srgb, var(--orca-foreground) 6%, var(--orca-background)); }
+  tr.cur-h td.code, tr.inc-h td.code, tr.anc-h td.code { box-shadow: inset 0 1px 0 color-mix(in srgb, var(--orca-foreground) 18%, transparent), inset 0 -1px 0 color-mix(in srgb, var(--orca-foreground) 18%, transparent); }
+  tr.sel td.no { color: var(--orca-foreground); opacity: 1; box-shadow: inset 2px 0 0 var(--orca-primary, #3794ff); }
+  .tag { color: var(--dim); font-style: italic; }
+  /* VS Code's CodeLens: a quiet line of links right above the block. */
+  tr.lens td { padding-top: 6px; padding-bottom: 1px; }
+  .lens { font: 11.5px var(--orca-font-sans, system-ui, sans-serif); color: var(--dim); white-space: normal; }
+  .lens button { color: var(--dim); padding: 0; } .lens button:hover { color: var(--orca-primary, #3794ff); text-decoration: underline; }
+  .lens .sep { margin: 0 6px; opacity: .6; }
+  .cx-cmp { margin: 4px 0 10px; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; font-family: var(--orca-font-sans, system-ui, sans-serif); white-space: normal; }
+  .cx-cmp .h { display: flex; align-items: center; gap: 8px; padding: 4px 10px; font-size: 12px; background: var(--hover); border-bottom: 1px solid var(--line); }
+  .cx-cmp .h .grow { flex: 1; }
+  .cx-cmp table { width: 100%; border-collapse: collapse; table-layout: fixed; font: 12px/1.55 var(--mono); }
+  .cx-cmp td { padding: 0 8px; white-space: pre-wrap; overflow-wrap: anywhere; vertical-align: top; }
+  .cx-cmp td.no { width: 40px; text-align: right; color: var(--dim); white-space: pre; padding: 0 6px; }
+  .cx-cmp td.del { background: var(--cur-b); } .cx-cmp td.add { background: var(--inc-b); } .cx-cmp td.gap { background: color-mix(in srgb, var(--orca-foreground) 4%, transparent); }
+  .cx-cmp .colh td { font: 600 11px var(--orca-font-sans, system-ui, sans-serif); color: var(--dim); padding: 4px 8px; border-bottom: 1px solid var(--line); }
+  .cx-empty { padding: 40px 20px; color: var(--dim); text-align: center; }
+  .cx-empty .acts { display: flex; gap: 8px; justify-content: center; margin-top: 12px; flex-wrap: wrap; }
+  .cx-ask { display: inline-flex; align-items: center; gap: 8px; padding: 3px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--hover); font-size: 12px; }
+
+  /* ---- merge editor: Incoming | Current on top, Result below, as VS Code lays it out ---- */
+  .mx { display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: minmax(140px, 1fr) minmax(160px, 1fr); height: calc(100vh - 41px); }
+  .mx .pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; border-bottom: 1px solid var(--line); }
+  .mx .pane + .pane { border-left: 1px solid var(--line); }
+  .mx .pane.result { grid-column: 1 / 3; border-bottom: 0; }
+  .mx .ph { display: flex; align-items: center; gap: 8px; padding: 4px 12px; font-size: 12px; border-bottom: 1px solid var(--line);
+            background: color-mix(in srgb, var(--orca-foreground) 4%, var(--orca-background)); white-space: nowrap; }
+  .mx .ph b { font-weight: 600; } .mx .ph .lbl { color: var(--dim); overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 1; font-family: var(--mono); }
+  .mx .ph .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+  .mx .pb { overflow: auto; flex: 1; min-height: 0; }
+  .mx table.cx { margin: 0; }
+  tr.mrow td.code { padding-left: 4px; }
+  tr.mlens td { padding: 3px 10px 1px; background: var(--orca-background); }
+  .chk { display: inline-flex; align-items: center; gap: 6px; font: 11.5px var(--orca-font-sans, system-ui, sans-serif); color: var(--dim); cursor: pointer; user-select: none; }
+  .chk input { margin: 0; accent-color: var(--orca-primary, #3794ff); cursor: pointer; }
+  .chk:hover { color: var(--orca-foreground); }
+  tr.unres td { background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--mod) 14%, var(--orca-background)) 0 6px, color-mix(in srgb, var(--mod) 7%, var(--orca-background)) 6px 12px); }
+  tr.unres td.code { color: var(--mod); font-style: italic; font-family: var(--orca-font-sans, system-ui, sans-serif); }
+  tr.res-cur td { background: var(--cur-b); } tr.res-inc td { background: var(--inc-b); }
+  tr.focus td.no { box-shadow: inset 2px 0 0 var(--orca-primary, #3794ff); color: var(--orca-foreground); opacity: 1; }
 </style>
 </head>
 <body>
@@ -266,7 +347,7 @@ const state = Object.assign({ stub: null, info: null, pr: null, prDiffs: null, f
 
 function request(name, input) {
   // A commit stub names a commit; a pull request stub names a PR number. The worker validates either one again.
-  const subject = state.stub.kind === 'pr' ? { number: state.stub.number } : state.stub.kind === 'work' ? { staged: !!state.stub.staged } : state.stub.kind === 'compare' ? (state.stub.to ? { from: state.stub.from, to: state.stub.to } : { from: state.stub.from }) : state.stub.kind === 'range' ? (state.stub.head ? { base: state.stub.base, head: state.stub.head } : { base: state.stub.base }) : { hash: state.stub.hash }
+  const subject = state.stub.kind === 'conflict' ? {} : state.stub.kind === 'pr' ? { number: state.stub.number } : state.stub.kind === 'work' ? { staged: !!state.stub.staged } : state.stub.kind === 'compare' ? (state.stub.to ? { from: state.stub.from, to: state.stub.to } : { from: state.stub.from }) : state.stub.kind === 'range' ? (state.stub.head ? { base: state.stub.base, head: state.stub.head } : { base: state.stub.base }) : { hash: state.stub.hash }
   return orca.plugin.request(name, Object.assign({ workspaceId: state.stub.workspaceId }, subject, input || {}))
 }
 
@@ -774,6 +855,15 @@ function toast(text, bad) {
 function render() {
   const app = document.getElementById('app')
   if (state.error) { app.innerHTML = `<div class="note err">${esc(state.error)}</div>`; return }
+  if (state.stub && state.stub.kind === 'conflict') {
+    if (!state.cx.file) { app.innerHTML = '<div class="skel"><span class="sk" style="width:40%;height:20px"></span><span class="sk" style="width:100%;height:220px;border-radius:10px"></span></div>'; return }
+    // The merge editor's panes scroll on their own; keep each one where it was across a re-render.
+    const panes = [...app.querySelectorAll('.pb')].map((el) => el.scrollTop), y = window.scrollY
+    app.innerHTML = cxHTML()
+    app.querySelectorAll('.pb').forEach((el, k) => { if (panes[k] !== undefined) el.scrollTop = panes[k] })
+    window.scrollTo(0, y)
+    return
+  }
   const isPr = state.stub && state.stub.kind === 'pr'
   if (!(isPr ? state.pr : state.info)) { app.innerHTML = '<div class="skel"><span class="sk" style="width:55%;height:20px"></span><span class="sk" style="width:35%;height:12px"></span><span class="sk" style="width:100%;height:64px;border-radius:10px"></span><span class="sk" style="width:100%;height:120px;border-radius:10px"></span></div>'; return }
   const scroll = window.scrollY
@@ -897,7 +987,12 @@ async function show(stub) {
   state.stub = stub
   if (same) { try { await fetchPr(token); render() } catch (e) { state.notice = { error: true, text: errText(e) }; render() } return }
   Object.assign(state, { info: null, pr: null, prDiffs: null, files: [], diffs: {}, hunks: {}, discardAsk: null, open: {}, error: null }, freshPr())
+  state.cx = freshCx()
   render()
+  if (stub.kind === 'conflict') {
+    try { await cxLoad(token); cxReveal() } catch (e) { if (token === state.token) { state.error = errText(e); render() } }
+    return
+  }
   try {
     if (stub.kind === 'pr') {
       if (!(await fetchPr(token))) return
@@ -1149,11 +1244,441 @@ document.addEventListener('change', (e) => {
   }
 })
 
+/* ---------- conflict editor ----------
+ * VS Code's merge-conflict extension, read from its shipped code: each `<<<<<<<` block gets a CodeLens row
+ * (Accept Current Change | Accept Incoming Change | Accept Both Changes | Compare Changes), header lines tagged
+ * "(Current Change)" / "(Incoming Change)", and Previous / Next Conflict in the title bar. Accepting edits only that
+ * block's text; nothing is staged until Mark as Resolved. "Resolve in Merge Editor" opens VS Code's three-pane layout:
+ * Incoming | Current with a checkbox per conflict, the Result below, and Complete Merge.
+ */
+const CX_KINDS = { UU: 'Both Modified', AA: 'Both Added', DD: 'Both Deleted', AU: 'Added By Us', UA: 'Added By Them', DU: 'Deleted By Us', UD: 'Deleted By Them' }
+const cxIcon = {
+  up: '<svg viewBox="0 0 16 16"><path d="M4 10l4-4 4 4"/></svg>',
+  down: '<svg viewBox="0 0 16 16"><path d="M4 6l4 4 4-4"/></svg>',
+  // A commit with an arrow out of it, as GitLens draws Previous / Next Revision.
+  prevRev: '<svg viewBox="0 0 16 16"><circle cx="10" cy="8" r="2.5"/><path d="M12.5 8H15M7.5 8H2m2.5-2.5L2 8l2.5 2.5"/></svg>',
+  nextRev: '<svg viewBox="0 0 16 16"><circle cx="6" cy="8" r="2.5"/><path d="M3.5 8H1m7.5 0H14m-2.5-2.5L14 8l-2.5 2.5"/></svg>',
+  // VS Code's codicon "check-all": Accept All in a merge editor pane.
+  checkAll: '<svg viewBox="0 0 16 16"><path d="M1.5 8.5l3 3 6-7M7.5 11.5l.5.5 6.5-7.5"/></svg>',
+  commit: '<svg viewBox="0 0 16 16" style="width:12px;height:12px"><circle cx="8" cy="8" r="2.6"/><path d="M1.5 8h3.9M10.6 8h3.9"/></svg>'
+}
+// undo / redo: inline view, texts the worker returned (exact bytes to write back); merge view, snapshots of the ticks.
+const freshCx = () => ({ file: null, sel: 0, compare: {}, ask: null, busy: false, picks: [], mfocus: 0, done: null, sides: null, undo: [], redo: [], mundo: [], mredo: [] })
+state.cx = freshCx()
+
+const cxPath = () => state.stub.path
+const cxBase = () => cxPath().split('/').pop()
+const cxDir = () => { const p = cxPath(); const i = p.lastIndexOf('/'); return i < 0 ? '' : p.slice(0, i) }
+
+async function cxLoad(token, keepPicks) {
+  const file = await request('scm.conflictRead', { path: cxPath() })
+  if (token !== undefined && token !== state.token) return
+  const before = state.cx.file
+  state.cx.file = file
+  // The file moved on (staged, or changed outside): saved texts could overwrite that, so history starts again.
+  if (before && before.hash !== file.hash) { state.cx.undo = []; state.cx.redo = [] }
+  // A different number of blocks means the file was edited elsewhere: the old per-block choices no longer line up.
+  if (!keepPicks || !before || before.blocks.length !== file.blocks.length) state.cx.picks = file.blocks.map(() => ({ order: [] }))
+  state.cx.sel = Math.min(state.cx.sel, Math.max(0, file.blocks.length - 1))
+  render()
+  if (!state.cx.sides) {
+    const t = state.token
+    request('scm.conflictSides', { path: cxPath() }).then((sides) => { if (t === state.token) { state.cx.sides = sides; render() } }, () => {})
+  }
+}
+
+async function cxRun(fn, done) {
+  if (state.cx.busy) return
+  state.cx.busy = true; state.cx.ask = null; render()
+  try {
+    await fn()
+    if (done) toast(done)
+  } catch (e) {
+    toast(errText(e), true)
+    // A stale write (the file changed outside) reloads, so the next click works on what is really there.
+    try { await cxLoad(undefined, true) } catch { /* the toast already said what went wrong */ }
+  } finally { state.cx.busy = false; render() }
+}
+
+function cxApply(which, side) {
+  const f = state.cx.file
+  return cxRun(async () => {
+    const res = await request('scm.conflictApply', { path: cxPath(), which, side, hash: f.hash })
+    cxRecord(res)
+    state.cx.compare = {}
+    state.cx.sel = Math.min(state.cx.sel, Math.max(0, state.cx.file.blocks.length - 1))
+  })
+}
+
+/** Keeps an accepted change on the undo stack: the worker sent back the exact text it replaced. */
+function cxRecord(res) {
+  const { undo, ...file } = res
+  if (typeof undo === 'string') { state.cx.undo.push(undo); if (state.cx.undo.length > 100) state.cx.undo.shift() }
+  state.cx.redo = []
+  state.cx.file = file
+}
+
+/**
+ * Cmd/Ctrl+Z and Cmd/Ctrl+Shift+Z. In VS Code accepting a change is an edit to the file, so Undo takes it back; here
+ * the inline view writes the earlier text back, and the merge editor steps through its ticks (nothing is on disk yet).
+ */
+function cxHistory(redo) {
+  const c = state.cx
+  if (state.stub.merge && c.file && c.file.blocks.length) {
+    const from = redo ? c.mredo : c.mundo, to = redo ? c.mundo : c.mredo
+    if (!from.length) return
+    to.push(JSON.stringify({ picks: c.picks, sel: c.sel }))
+    const snap = JSON.parse(from.pop())
+    c.picks = snap.picks; c.sel = snap.sel
+    render(); cxReveal()
+    return
+  }
+  const from = redo ? c.redo : c.undo, to = redo ? c.undo : c.redo
+  if (!from.length || !c.file) return
+  const text = from[from.length - 1]
+  return cxRun(async () => {
+    const res = await request('scm.conflictRestore', { path: cxPath(), text, hash: c.file.hash })
+    from.pop()
+    const { undo, ...file } = res
+    to.push(undo)
+    c.file = file
+    c.compare = {}
+    c.sel = Math.min(c.sel, Math.max(0, file.blocks.length - 1))
+  })
+}
+
+/** The merge editor's ticks are kept as snapshots, so Undo can step back through them. */
+function cxSnapshot() {
+  state.cx.mundo.push(JSON.stringify({ picks: state.cx.picks, sel: state.cx.sel }))
+  if (state.cx.mundo.length > 200) state.cx.mundo.shift()
+  state.cx.mredo = []
+}
+
+/** VS Code's git.stage on a conflicted file: asks first while it still has conflicts, and asks Keep or Delete for modify/delete. */
+function cxStage(how) {
+  const f = state.cx.file
+  const code = f.conflict
+  if (!how && (code === 'DU' || code === 'UD')) { state.cx.ask = 'deletion'; render(); return }
+  if (!how && (f.blocks.length || (code && code !== 'UU' && code !== 'AA'))) { state.cx.ask = 'stage'; render(); return }
+  return cxRun(async () => {
+    await request('scm.stage', how === 'delete' ? { paths: [cxPath()], deletion: 'delete' } : { paths: [cxPath()], force: true })
+    state.cx.done = how === 'delete' ? 'deleted' : 'staged'
+    await cxLoad(undefined, true)
+  }, how === 'delete' ? 'File deleted and marked as resolved' : 'Marked as resolved')
+}
+
+/** Whole-file side for files with no text blocks (binary files): git's own ours/theirs. */
+function cxTakeFile(side) {
+  return cxRun(async () => {
+    await request('scm.resolve', { paths: [cxPath()], side })
+    state.cx.done = 'staged'
+    await cxLoad(undefined, true)
+  }, side === 'ours' ? 'Kept the current version' : 'Took the incoming version')
+}
+
+function cxGo(dir) {
+  const n = state.cx.file ? state.cx.file.blocks.length : 0
+  if (!n) return
+  // Wraps around at either end, as VS Code's Next / Previous Conflict do.
+  state.cx.sel = (state.cx.sel + dir + n) % n
+  render()
+  cxReveal()
+}
+
+function cxReveal() {
+  if (state.stub.merge) {
+    for (const pane of ['inc', 'cur', 'res']) {
+      const row = document.getElementById(`m${pane}-b${state.cx.sel}`)
+      const box = row && row.closest('.pb')
+      if (row && box) box.scrollTop = Math.max(0, row.offsetTop - 40)
+    }
+    return
+  }
+  const row = document.getElementById('cx-b' + state.cx.sel)
+  if (row) row.scrollIntoView({ block: 'center' })
+}
+
+/* -- Compare Changes: the current block against the incoming one, side by side -- */
+function cxLineDiff(a, b) {
+  // Longest common subsequence on lines; blocks are small, and very large ones are shown as two plain columns.
+  if (a.length * b.length > 250000) return a.map((x, i) => ({ l: x, r: b[i], t: 'c' })).concat(b.slice(a.length).map((x) => ({ l: undefined, r: x, t: 'c' })))
+  const m = a.length, n = b.length, L = Array.from({ length: m + 1 }, () => new Uint32Array(n + 1))
+  for (let i = m - 1; i >= 0; i--) for (let j = n - 1; j >= 0; j--) L[i][j] = a[i] === b[j] ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1])
+  const rows = []; let i = 0, j = 0
+  while (i < m || j < n) {
+    if (i < m && j < n && a[i] === b[j]) { rows.push({ l: a[i], r: b[j], t: 'same', li: ++i, ri: ++j }); continue }
+    // Removals first, so the pairing below can put a changed line beside its replacement.
+    if (i < m && (j === n || L[i + 1][j] >= L[i][j + 1])) rows.push({ l: a[i], t: 'del', li: ++i })
+    else rows.push({ r: b[j], t: 'add', ri: ++j })
+  }
+  // Pair a run of removals with the additions after it, so a changed line sits beside its new version.
+  const out = []
+  for (let k = 0; k < rows.length;) {
+    if (rows[k].t === 'same') { out.push(rows[k++]); continue }
+    const dels = [], adds = []
+    while (k < rows.length && rows[k].t === 'del') dels.push(rows[k++])
+    while (k < rows.length && rows[k].t === 'add') adds.push(rows[k++])
+    for (let x = 0; x < Math.max(dels.length, adds.length); x++) out.push({ l: dels[x] && dels[x].l, li: dels[x] && dels[x].li, r: adds[x] && adds[x].r, ri: adds[x] && adds[x].ri, t: 'chg' })
+  }
+  return out
+}
+
+function cxCompareHTML(i, b) {
+  const rows = cxLineDiff(b.current, b.incoming)
+  const cell = (text, no, cls) => text === undefined ? `<td class="no"></td><td class="gap"></td>` : `<td class="no">${no || ''}</td><td class="${cls}">${esc(text) || ' '}</td>`
+  return `<div class="cx-cmp"><div class="h"><span class="grow">${esc(cxBase())}: Current Changes ↔ Incoming Changes</span><button class="ib" data-cx="compare" data-i="${i}" title="Close">✕</button></div>` +
+    `<table><colgroup><col style="width:40px"><col><col style="width:40px"><col></colgroup>` +
+    `<tr class="colh"><td colspan="2">Current · ${esc(b.currentLabel || 'HEAD')}</td><td colspan="2">Incoming · ${esc(b.incomingLabel || 'incoming')}</td></tr>` +
+    (rows.length ? rows.map((r) => `<tr>${cell(r.l, r.li, r.t === 'same' ? '' : 'del')}${cell(r.r, r.ri, r.t === 'same' ? '' : 'add')}</tr>`).join('') : '<tr><td colspan="4" class="dim" style="padding:6px 8px">Both sides are empty.</td></tr>') +
+    `</table></div>`
+}
+
+/* -- the bar shared by both views -- */
+function cxBarHTML(merge) {
+  const f = state.cx.file, n = f ? f.blocks.length : 0, busy = state.cx.busy
+  const kind = f && f.conflict ? `<span class="cx-kind" title="Conflict: ${esc(CX_KINDS[f.conflict] || f.conflict)}">Conflict: ${esc(CX_KINDS[f.conflict] || f.conflict)}</span>` : ''
+  const count = !f ? '' : n ? `<span class="count">${merge ? '' : `Conflict ${state.cx.sel + 1} of `}${n}${merge ? (n === 1 ? ' conflict' : ' conflicts') : ''}</span>` : `<span class="count done">No conflicts</span>`
+  const nav = `<button class="ib" data-cx="prev" title="Previous Conflict" ${n ? '' : 'disabled'}>${cxIcon.up}</button><button class="ib" data-cx="next" title="Next Conflict" ${n ? '' : 'disabled'}>${cxIcon.down}</button>`
+  const sides = state.cx.sides, short = (h) => h ? h.slice(0, 7) : ''
+  const prevAt = sides && sides.current && sides.current.last, nextAt = sides && sides.incoming && sides.incoming.last
+  const revs = `<button class="ib" data-cx="rev" data-at="${esc(prevAt || '')}" ${prevAt ? '' : 'disabled'} title="Open Changes with Previous Revision${prevAt ? ` (${short(prevAt)}, current side)` : ''}">${cxIcon.prevRev}</button>` +
+    `<button class="ib" data-cx="rev" data-at="${esc(nextAt || '')}" ${nextAt ? '' : 'disabled'} title="Open Changes with Next Revision${nextAt ? ` (${short(nextAt)}, incoming side)` : ''}">${cxIcon.nextRev}</button>`
+  const main = merge
+    ? `<button class="btn" data-cx="inline" title="Back to the file with its conflict markers">Open Inline View</button>`
+    : `<button class="btn" data-cx="merge" ${n && !busy ? '' : 'disabled'} title="Resolve in Merge Editor">Resolve in Merge Editor</button>`
+  // Name on the left; the action, the revisions and the conflict count with its arrows at the end of the line.
+  return `<div class="cx-bar"><span class="name" title="${esc(cxPath())}">${esc(cxBase())}</span><span class="dir">${esc(cxDir())}</span>${kind}<span class="end">${main}<span class="sep-v"></span>${revs}<span class="sep-v"></span>${count}${nav}</span></div>`
+}
+
+function cxAskHTML() {
+  const f = state.cx.file, ask = state.cx.ask
+  if (ask === 'stage') {
+    // VS Code's wording, from its git extension.
+    return `<div class="cx-banner"><span class="grow">Are you sure you want to stage <b>${esc(cxBase())}</b> with merge conflicts?</span>` +
+      `<button class="btn primary" data-cx="stageYes">Yes</button><button class="btn" data-cx="askNo">Cancel</button></div>`
+  }
+  if (ask === 'deletion') {
+    const them = f.conflict === 'UD'
+    return `<div class="cx-banner"><span class="grow">File "${esc(cxBase())}" was deleted by ${them ? 'them and modified by us' : 'us and modified by them'}. What would you like to do?</span>` +
+      `<button class="btn primary" data-cx="stageYes">${them ? 'Keep Our Version' : 'Keep Their Version'}</button><button class="btn" data-cx="deleteYes">Delete File</button><button class="btn" data-cx="askNo">Cancel</button></div>`
+  }
+  if (ask === 'complete') {
+    const left = cxRemaining()
+    return `<div class="cx-banner"><span class="grow">Do you want to complete the merge of <b>${esc(cxBase())}</b>? ${left} ${left === 1 ? 'conflict is' : 'conflicts are'} not handled and keep their markers.</span>` +
+      `<button class="btn primary" data-cx="completeYes">Complete with Conflicts</button><button class="btn" data-cx="askNo">Cancel</button></div>`
+  }
+  return ''
+}
+
+function cxStateBanner() {
+  const f = state.cx.file
+  if (!f.conflict) return `<div class="cx-banner ok"><span class="grow">${state.cx.done === 'deleted' ? 'The file was deleted and marked as resolved.' : 'This file is resolved and staged.'} Continue the operation from Source Control when every file is done.</span></div>`
+  if (f.conflict === 'DU' || f.conflict === 'UD') {
+    const them = f.conflict === 'UD'
+    return `<div class="cx-banner"><span class="grow">${them ? 'The incoming side deleted this file; this branch changed it.' : 'This branch deleted this file; the incoming side changed it.'} Mark it as resolved to choose whether to keep it.</span><button class="btn primary" data-cx="stage" ${state.cx.busy ? 'disabled' : ''}>Mark as Resolved</button></div>`
+  }
+  if (!f.unreadable && !f.blocks.length) return `<div class="cx-banner ok"><span class="grow">No conflict markers are left. Mark the file as resolved to stage it.</span><button class="btn primary" data-cx="stage">Mark as Resolved</button></div>`
+  return ''
+}
+
+function cxUnreadableHTML() {
+  const f = state.cx.file
+  if (f.unreadable === 'binary') {
+    return `<div class="cx-empty">${esc(cxBase())} is a binary file, so its conflict cannot be shown as text.<br>Pick the version to keep; it is staged as resolved.` +
+      (f.conflict ? `<div class="acts"><button class="btn" data-cx="takeFile" data-side="ours">Keep Current Version</button><button class="btn" data-cx="takeFile" data-side="theirs">Take Incoming Version</button></div>` : '') + `</div>`
+  }
+  if (f.unreadable === 'large') return `<div class="cx-empty">${esc(cxBase())} is over 5 MB, too large to show here.<div class="acts"><button class="btn" data-cx="openFile">Open File</button></div></div>`
+  if (f.unreadable === 'missing') return `<div class="cx-empty">${esc(cxBase())} is not in the working tree: one side deleted it.</div>`
+  return ''
+}
+
+/* -- inline view: the file with its markers, decorated -- */
+function cxInlineHTML() {
+  const f = state.cx.file
+  if (f.unreadable) return cxBarHTML(false) + cxAskHTML() + cxStateBanner() + cxUnreadableHTML()
+  const blockAt = new Map(f.blocks.map((b, i) => [b.start, i]))
+  const rows = []
+  const lineRow = (no, text, cls, extra = '') => `<tr class="${cls}"><td class="no">${no + 1}</td><td class="code">${esc(text) || ' '}${extra}</td></tr>`
+  for (let n = 0; n < f.lines.length; n++) {
+    const i = blockAt.get(n)
+    if (i === undefined) { rows.push(lineRow(n, f.lines[n], '')); continue }
+    const b = f.blocks[i], sel = i === state.cx.sel ? ' sel' : '', dis = state.cx.busy ? 'disabled' : ''
+    rows.push(`<tr class="lens" id="cx-b${i}"><td class="no"></td><td class="code"><div class="lens">` +
+      `<button data-cx="accept" data-i="${i}" data-side="current" ${dis}>Accept Current Change</button><span class="sep">|</span>` +
+      `<button data-cx="accept" data-i="${i}" data-side="incoming" ${dis}>Accept Incoming Change</button><span class="sep">|</span>` +
+      `<button data-cx="accept" data-i="${i}" data-side="both" ${dis}>Accept Both Changes</button><span class="sep">|</span>` +
+      `<button data-cx="compare" data-i="${i}">${state.cx.compare[i] ? 'Hide Comparison' : 'Compare Changes'}</button></div></td></tr>`)
+    rows.push(lineRow(b.start, f.lines[b.start], 'cur-h' + sel, ' <span class="tag">(Current Change)</span>'))
+    const curEnd = b.ancestor === null ? b.splitter : b.ancestor
+    for (let k = b.start + 1; k < curEnd; k++) rows.push(lineRow(k, f.lines[k], 'cur' + sel))
+    if (b.ancestor !== null) {
+      rows.push(lineRow(b.ancestor, f.lines[b.ancestor], 'anc-h' + sel, ' <span class="tag">(Common Ancestor)</span>'))
+      for (let k = b.ancestor + 1; k < b.splitter; k++) rows.push(lineRow(k, f.lines[k], 'anc' + sel))
+    }
+    rows.push(lineRow(b.splitter, f.lines[b.splitter], 'split' + sel))
+    for (let k = b.splitter + 1; k < b.end; k++) rows.push(lineRow(k, f.lines[k], 'inc' + sel))
+    rows.push(lineRow(b.end, f.lines[b.end], 'inc-h' + sel, ' <span class="tag">(Incoming Change)</span>'))
+    if (state.cx.compare[i]) rows.push(`<tr><td class="no"></td><td class="code">${cxCompareHTML(i, b)}</td></tr>`)
+    n = b.end
+  }
+  return cxBarHTML(false) + cxAskHTML() + cxStateBanner() + `<table class="cx"><colgroup><col style="width:52px"><col></colgroup>${rows.join('')}</table>`
+}
+
+/* -- merge editor -- */
+function cxChoice(i) {
+  const o = state.cx.picks[i] ? state.cx.picks[i].order : []
+  if (!o.length) return null
+  if (o.length === 2) return 'both'
+  return o[0]
+}
+const cxRemaining = () => state.cx.file.blocks.reduce((n, _, i) => n + (cxChoice(i) ? 0 : 1), 0)
+
+/** One pane: the file with every block replaced by `pick(block, i)` lines (or a placeholder), each block tagged for scrolling. */
+function cxPaneHTML(pane, pick) {
+  const f = state.cx.file
+  const rows = []
+  let no = 0, at = 0
+  const plain = (text, cls = '') => `<tr class="mrow ${cls}"><td class="no">${++no}</td><td class="code">${esc(text) || ' '}</td></tr>`
+  f.blocks.forEach((b, i) => {
+    for (; at < b.start; at++) rows.push(plain(f.lines[at]))
+    const r = pick(b, i), focus = i === state.cx.sel ? ' focus' : ''
+    rows.push(`<tr class="mlens" id="m${pane}-b${i}"><td class="no"></td><td class="code">${r.lens || ''}</td></tr>`)
+    if (r.placeholder) rows.push(`<tr class="unres${focus}"><td class="no"></td><td class="code">${esc(r.placeholder)}</td></tr>`)
+    for (const line of r.lines || []) rows.push(plain(line, r.cls + focus))
+    at = b.end + 1
+  })
+  for (; at < f.lines.length; at++) rows.push(plain(f.lines[at]))
+  return `<table class="cx"><colgroup><col style="width:52px"><col></colgroup>${rows.join('')}</table>`
+}
+
+function cxMergeHTML() {
+  const f = state.cx.file
+  if (f.unreadable || !f.blocks.length) return cxInlineHTML()
+  const box = (i, side, label) => {
+    const on = state.cx.picks[i].order.includes(side)
+    return `<label class="chk"><input type="checkbox" data-cx="pick" data-i="${i}" data-side="${side}" ${on ? 'checked' : ''}> ${label}</label>`
+  }
+  const left = cxRemaining()
+  const inc = cxPaneHTML('inc', (b, i) => ({ lines: b.incoming, cls: 'inc', lens: box(i, 'incoming', 'Accept Incoming') }))
+  const cur = cxPaneHTML('cur', (b, i) => ({ lines: b.current, cls: 'cur', lens: box(i, 'current', 'Accept Current') }))
+  const res = cxPaneHTML('res', (b, i) => {
+    const c = cxChoice(i)
+    if (!c) return { placeholder: `Conflict ${i + 1}: not handled yet. Accept Incoming, Accept Current, or both, above.`, lens: '' }
+    const order = state.cx.picks[i].order
+    const lines = c === 'both' ? (order[0] === 'incoming' ? [...b.incoming, ...b.current] : [...b.current, ...b.incoming]) : c === 'current' ? b.current : b.incoming
+    return { lines, cls: c === 'current' ? 'res-cur' : c === 'incoming' ? 'res-inc' : '', lens: '' }
+  })
+  const ph = (title, label, extra = '') => `<div class="ph"><b>${title}</b>${label}${extra}</div>`
+  const b0 = f.blocks[0], sides = state.cx.sides || {}
+  // VS Code's pane header: the commit, then the ref it is on (or the marker's label until those are known).
+  const who = (side, fallback) => {
+    const s = sides[side]
+    if (!s) return `<span class="lbl">${esc(fallback || '')}</span>`
+    return `<span class="hash" title="${esc(s.hash)}">${cxIcon.commit}${esc(s.hash.slice(0, 7))}</span>` +
+      (s.ref ? `<span class="lbl" title="${esc(s.ref)}">· ${esc(s.ref)}</span>` : `<span class="lbl"></span>`)
+  }
+  const all = (side, label) => `<button class="ib" data-cx="pickAll" data-side="${side}" title="Accept All ${label}">${cxIcon.checkAll}</button>`
+  return cxBarHTML(true) + cxAskHTML() +
+    `<div class="mx">` +
+    `<div class="pane">${ph('Incoming', who('incoming', b0.incomingLabel), all('incoming', 'Incoming'))}<div class="pb">${inc}</div></div>` +
+    `<div class="pane">${ph('Current', who('current', b0.currentLabel), all('current', 'Current'))}<div class="pb">${cur}</div></div>` +
+    `<div class="pane result">${ph('Result', `<span class="lbl">${esc(cxPath())}</span>`,
+      // As in VS Code: the count is a button that goes to the next unhandled conflict; Complete Merge shows once it is 0.
+      left
+        ? `<button class="remain" data-cx="nextUnhandled" title="Go to the next unhandled conflict">${left} ${left === 1 ? 'Conflict' : 'Conflicts'} Remaining</button>`
+        : `<span class="remain done">No Conflicts Remaining</span><button class="btn primary" data-cx="complete" ${state.cx.busy ? 'disabled' : ''}>Complete Merge</button>`)}<div class="pb">${res}</div></div>` +
+    `</div>`
+}
+
+function cxHTML() {
+  if (!state.cx.file) return ''
+  return state.stub.merge ? cxMergeHTML() : cxInlineHTML()
+}
+
+function cxComplete(force) {
+  if (!force && cxRemaining()) { state.cx.ask = 'complete'; render(); return }
+  const f = state.cx.file
+  // Both checked: the order they were ticked decides which side comes first, as in VS Code's merge editor.
+  const choices = f.blocks.map((_, i) => {
+    const c = cxChoice(i)
+    return c === 'both' && state.cx.picks[i].order[0] === 'incoming' ? 'both-incoming' : c
+  })
+  return cxRun(async () => {
+    await request('scm.conflictWrite', { path: cxPath(), choices, hash: f.hash, stage: true })
+    state.cx.done = 'staged'
+    state.cx.mundo = []; state.cx.mredo = []
+    state.stub = Object.assign({}, state.stub, { merge: false })
+    await cxLoad(undefined, false)
+  }, 'Merge completed and staged')
+}
+
+document.addEventListener('click', (e) => {
+  const el = e.target.closest('[data-cx]')
+  if (!el || !state.stub || state.stub.kind !== 'conflict') return
+  const a = el.dataset.cx, i = Number(el.dataset.i)
+  if (a === 'accept') cxApply(i, el.dataset.side)
+  else if (a === 'compare') { state.cx.compare[i] = !state.cx.compare[i]; state.cx.sel = i; render() }
+  else if (a === 'prev') cxGo(-1)
+  else if (a === 'next') cxGo(1)
+  else if (a === 'rev') { if (el.dataset.at) request('scm.commitDiffOpen', { hash: el.dataset.at, path: cxPath() }).catch((err) => toast(errText(err), true)) }
+  else if (a === 'pickAll') {
+    cxSnapshot()
+    state.cx.picks = state.cx.file.blocks.map(() => ({ order: [el.dataset.side] }))
+    render()
+  }
+  else if (a === 'merge') { state.stub = Object.assign({}, state.stub, { merge: true }); state.cx.sel = 0; render(); cxReveal() }
+  else if (a === 'inline') { state.stub = Object.assign({}, state.stub, { merge: false }); state.cx.ask = null; render(); cxReveal() }
+  else if (a === 'openFile') request('scm.open', { path: cxPath() }).catch((err) => toast(errText(err), true))
+  else if (a === 'stage') cxStage()
+  else if (a === 'stageYes') cxStage('keep')
+  else if (a === 'deleteYes') cxStage('delete')
+  else if (a === 'askNo') { state.cx.ask = null; render() }
+  else if (a === 'takeFile') cxTakeFile(el.dataset.side)
+  else if (a === 'complete') cxComplete(false)
+  else if (a === 'completeYes') cxComplete(true)
+  else if (a === 'nextUnhandled') {
+    const n = state.cx.file.blocks.length
+    for (let k = 1; k <= n; k++) { const j = (state.cx.sel + k) % n; if (!cxChoice(j)) { state.cx.sel = j; break } }
+    render(); cxReveal()
+  } else if (a === 'pick') {
+    cxSnapshot()
+    const p = state.cx.picks[i], side = el.dataset.side
+    p.order = el.checked ? [...p.order.filter((s) => s !== side), side] : p.order.filter((s) => s !== side)
+    state.cx.sel = i
+    render()
+  }
+})
+
+document.addEventListener('keydown', (e) => {
+  if (!state.stub || state.stub.kind !== 'conflict' || !(e.metaKey || e.ctrlKey) || e.altKey) return
+  if (e.target.closest && e.target.closest('textarea, input:not([type="checkbox"]), [contenteditable="true"]')) return
+  const k = e.key.toLowerCase()
+  if (k === 'z') { e.preventDefault(); cxHistory(e.shiftKey) }
+  else if (k === 'y' && e.ctrlKey && !e.metaKey) { e.preventDefault(); cxHistory(true) }
+})
+
+// Edits made in Orca's own editor show up here: the file is re-read every few seconds while this tab is visible.
+setInterval(() => {
+  if (!state.stub || state.stub.kind !== 'conflict' || document.hidden || state.cx.busy || !state.cx.file) return
+  const token = state.token
+  request('scm.conflictRead', { path: cxPath() }).then((file) => {
+    if (token !== state.token || state.cx.busy || file.hash === state.cx.file.hash) return
+    const before = state.cx.file
+    state.cx.file = file
+    // Changed outside: the saved texts no longer follow from what is on disk, so they cannot be put back safely.
+    state.cx.undo = []; state.cx.redo = []
+    if (before.blocks.length !== file.blocks.length) state.cx.picks = file.blocks.map(() => ({ order: [] }))
+    state.cx.sel = Math.min(state.cx.sel, Math.max(0, file.blocks.length - 1))
+    render()
+  }, () => {})
+}, 3000)
+
 function parseStub(text) {
   try {
     const stub = JSON.parse(text)
     if (!stub || stub.v !== 1 || typeof stub.workspaceId !== 'string') return null
     if (stub.kind === 'pr') return Number.isInteger(stub.number) && stub.number > 0 ? stub : null
+    if (stub.kind === 'conflict') return typeof stub.path === 'string' && stub.path.length > 0 && stub.path.length < 1024 && !stub.path.startsWith('-') && !stub.path.split('/').includes('..') ? stub : null
     if (stub.kind === 'work') return typeof stub.path === 'string' && stub.path.length > 0 && stub.path.length < 1024 && !stub.path.startsWith('-') ? stub : null
     if (stub.kind === 'compare') return /^[0-9a-f]{40}$/i.test(stub.from) && (stub.to == null || /^[0-9a-f]{40}$/i.test(stub.to)) ? stub : null
     if (stub.kind === 'range') return typeof stub.base === 'string' && /^[\w][\w./-]*$/.test(stub.base) && !stub.base.includes('..') && (stub.head == null || (typeof stub.head === 'string' && /^[\w][\w./-]*$/.test(stub.head) && !stub.head.includes('..'))) ? stub : null
@@ -1167,7 +1692,7 @@ Promise.resolve(orca.storage.get('diffMode')).then((m) => { if (m === 'split' ||
 // Replays the current document, then again whenever the stub is rewritten (another file of the same commit).
 orca.document.onDidChange((doc) => {
   const stub = doc.content.kind === 'text' ? parseStub(doc.content.text) : null
-  if (!stub) { state.error = 'This is not a commit or pull request stub written by the Source Control plugin.'; render(); return }
+  if (!stub) { state.error = 'This is not a commit, pull request or conflict stub written by the Source Control plugin.'; render(); return }
   show(stub)
 })
 

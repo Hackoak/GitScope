@@ -12,6 +12,46 @@ declare module 'orca' {
     /** Lines added and removed, as the +n −n beside the file; absent for binary files or very large changes lists. */
     added?: number
     removed?: number
+    /** Merge Changes only: git's two-letter code (UU both modified, AA both added, DU deleted by us, UD by them...). */
+    conflict?: string
+  }
+
+  /** One `<<<<<<<` … `>>>>>>>` block of a conflicted file, as VS Code's merge-conflict extension reads it. */
+  interface ScmConflictBlock {
+    start: number
+    end: number
+    splitter: number
+    ancestor: number | null
+    currentLabel: string
+    incomingLabel: string
+    current: string[]
+    base: string[]
+    incoming: string[]
+  }
+
+  /** A conflicted file as the conflict editor shows it. `hash` guards every write against edits made meanwhile. */
+  interface ScmConflictFile {
+    path: string
+    /** Git's two-letter conflict code, or null once the file is no longer unmerged. */
+    conflict: string | null
+    hash: string
+    lines: string[]
+    blocks: ScmConflictBlock[]
+    /** Why there is no text to show: a binary or very large file, or one side deleted it. */
+    unreadable?: 'binary' | 'large' | 'missing'
+  }
+
+  /** A conflicted file after a change, with the exact text it replaced, for Undo. */
+  interface ScmConflictEdit extends ScmConflictFile {
+    undo: string
+  }
+
+  interface ScmConflictSide {
+    hash: string
+    /** A ref pointing at it, such as refs/heads/main, when there is one. */
+    ref: string | null
+    /** The last commit on this side that changed the file. */
+    last: string | null
   }
 
   interface ScmStatus {
@@ -23,7 +63,7 @@ declare module 'orca' {
     changes: ScmEntry[]
     conflicts: ScmEntry[]
     /** The unfinished operation behind the conflicts, if one is in progress. */
-    operation?: 'merge' | 'rebase' | 'cherry-pick' | null
+    operation?: 'merge' | 'rebase' | 'cherry-pick' | 'revert' | null
   }
 
   interface ScmBranch {
@@ -505,8 +545,10 @@ declare module 'orca' {
       input: { workspaceId: string; paths: string[]; side: 'ours' | 'theirs' }
       output: ScmStatus
     }
-    /** Abandons the merge, rebase or cherry-pick in progress and restores the pre-operation state. */
+    /** Abandons the merge, rebase, cherry-pick or revert in progress and restores the pre-operation state. */
     'scm.abort': { input: { workspaceId: string }; output: ScmStatus }
+    /** Drops the commit a rebase, cherry-pick or revert stopped on and goes on with the rest. */
+    'scm.skip': { input: { workspaceId: string }; output: ScmStatus }
     /** Newest-first commits of the current branch; `skip` pages further back. */
     'scm.log': {
       /** `all` walks every ref (the graph's "All" mode); otherwise HEAD and its upstream ("Auto"). */
@@ -547,7 +589,38 @@ declare module 'orca' {
       input: { workspaceId: string; path: string; staged: boolean }
       output: { text: string; truncated: boolean }
     }
-    'scm.stage': { input: { workspaceId: string; paths: string[] }; output: ScmStatus }
+    /**
+     * Stages files. Fails with `conflict_markers` if a conflicted file among them still holds `<<<<<<<` / `>>>>>>>`
+     * lines, unless `force` says staging them anyway is intended. `deletion: 'delete'` resolves a modify/delete
+     * conflict by removing the file (VS Code's "Delete File"); staging it as usual keeps it.
+     */
+    'scm.stage': { input: { workspaceId: string; paths: string[]; force?: boolean; deletion?: 'delete' }; output: ScmStatus }
+    /** A conflicted file's text and blocks, for the conflict editor. */
+    'scm.conflictRead': { input: { workspaceId: string; path: string }; output: ScmConflictFile }
+    /**
+     * VS Code's Accept Current / Incoming / Both Change on one block (`which` is its index) or every block. Only the
+     * block's text changes; nothing is staged. Fails with `conflict` if the file changed since `hash` was read.
+     */
+    'scm.conflictApply': {
+      input: { workspaceId: string; path: string; which: number | 'all'; side: 'current' | 'incoming' | 'both'; hash: string }
+      output: ScmConflictEdit
+    }
+    /** Undo / Redo: writes back a text an earlier change returned as `undo`, if the file is still at `hash`. */
+    'scm.conflictRestore': { input: { workspaceId: string; path: string; text: string; hash: string }; output: ScmConflictEdit }
+    /** The commit and ref of each side, and the last commit that changed `path` on each (Previous / Next Revision). */
+    'scm.conflictSides': { input: { workspaceId: string; path: string }; output: { current: ScmConflictSide | null; incoming: ScmConflictSide | null } }
+    /** The merge editor's Complete Merge: one choice per block (null keeps its markers), then optionally staged. */
+    'scm.conflictWrite': {
+      input: { workspaceId: string; path: string; choices: ('current' | 'incoming' | 'both' | 'both-incoming' | null)[]; hash: string; stage?: boolean }
+      output: ScmConflictEdit
+    }
+    /** Accept All Current / Incoming on whole files, from the Merge Changes list. Files without markers are left alone. */
+    'scm.conflictAcceptFiles': {
+      input: { workspaceId: string; paths: string[]; side: 'current' | 'incoming' | 'both' }
+      output: ScmStatus
+    }
+    /** Opens a conflicted file in the conflict editor; `merge` opens the three-way merge editor instead. */
+    'scm.conflictOpen': { input: { workspaceId: string; path: string; merge?: boolean }; output: { opened: true } }
     'scm.unstage': { input: { workspaceId: string; paths: string[] }; output: ScmStatus }
     /** Throws away working-tree changes; untracked files are deleted. */
     'scm.discard': { input: { workspaceId: string; paths: string[] }; output: ScmStatus }

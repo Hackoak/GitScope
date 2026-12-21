@@ -18,7 +18,7 @@ const status = {
     { path: 'src/b.ts', letter: 'M', added: 3, removed: 1 }, { path: 'new.txt', letter: 'U' },
     { path: 'src/deep/x/y.ts', letter: 'M' }, { path: 'src/deep/x/z.ts', letter: 'A' }
   ],
-  conflicts: [{ path: 'c.txt', letter: '!' }]
+  conflicts: [{ path: 'c.txt', letter: '!', conflict: 'UU' }]
 }
 const commits = [
   { hash: H('a'), short: 'aaaaaaa', author: 'Ada', date: '1 hour ago', refs: ['HEAD -> main', 'origin/main', 'tag: v1'], parents: [H('b')], subject: 'Top <b>commit</b>' },
@@ -144,7 +144,7 @@ await tick(); await tick()
 
 // ---- base layout ----
 check(text().includes('demo'), 'repo name rendered')
-check(text().includes('Staged Changes') && text().includes('Merge Conflicts'), 'groups rendered')
+check(text().includes('Staged Changes') && text().includes('Merge Changes'), 'groups rendered')
 check(d.querySelector('#top #repos') && d.querySelector('#top #changes') && !d.querySelector('#top #graph'), 'Repositories and Changes sit in the top group')
 check(['stashes', 'commits', 'graph', 'explorer'].every((id) => d.querySelector('#bottom #' + id)), 'the other sections are docked in the bottom group')
 check(d.querySelectorAll('#graph .glane').length === 0 && !calls.some(([n]) => n === 'scm.log'), 'Graph starts closed and is not even fetched')
@@ -164,9 +164,11 @@ check(called('scm.diffOpen', (i) => i.path === 'src/b.ts' && i.staged === false)
   const head = d.querySelector('#changesHead')
   check(head.querySelector('[data-act="openAllChanges"]') && head.querySelector('[data-act="stashAll"]'), 'Open All Changes and Stash buttons sit in the Changes header')
   const before = calls.filter(([n]) => n === 'scm.diffOpen').length
+  const filesBefore = calls.filter(([n]) => n === 'scm.conflictOpen').length
   await click('#changesHead [data-act="openAllChanges"]'); await tick(); await tick()
-  const total = status.staged.length + status.changes.length + status.conflicts.length
+  const total = status.staged.length + status.changes.length
   check(calls.filter(([n]) => n === 'scm.diffOpen').length - before === Math.min(20, total), 'Open All Changes opens each changed file in the editor: ' + (calls.filter(([n]) => n === 'scm.diffOpen').length - before) + ' vs ' + total)
+  check(calls.filter(([n]) => n === 'scm.conflictOpen').length - filesBefore === status.conflicts.length, 'Open All Changes opens conflicted files in the conflict editor')
 }
 await click('[data-act="toggleDiff"][data-section="changes"]')
 check(d.querySelector('.hunk-h') !== null, 'hunk view opens for a tracked file')
@@ -178,8 +180,43 @@ await click('[data-act="discard"]')
 check(!called('scm.discard'), 'discard needs a second press')
 await click('[data-act="discard"]')
 check(called('scm.discard'), 'discard on second press')
-await click('[data-act="accept"][data-side="theirs"]')
-check(called('scm.resolve', (i) => i.side === 'theirs'), 'accept incoming')
+{
+  // VS Code's Merge Changes group: no accept links under rows; Open File and Stage Changes inline; the row opens the conflict editor.
+  const rowSel = '.row.file[data-section="conflicts"]'
+  check(!d.querySelector('.accept, [data-act="accept"], [data-act="acceptAllMenu"]'), 'no Accept Current / Incoming links in the panel')
+  check([...d.querySelectorAll('.grp-h')].some((g) => g.textContent.includes('Merge Changes')) && d.querySelector('[data-act="stageAllMerge"]'), 'the group is "Merge Changes" with Stage all in its header')
+  const row = d.querySelector(rowSel)
+  check(row.dataset.act === 'openConflict' && !row.querySelector('[data-act="toggleDiff"]') && row.querySelector('[data-act="openFile"]') && row.querySelector('[data-act="stage"]'), 'row: opens the conflict editor; inline Open File and Stage Changes, no Hunks')
+  check((row.dataset.tip || row.title).includes('Conflict: Both Modified'), 'row tooltip names the conflict kind as VS Code does')
+  await click(rowSel); await tick()
+  check(called('scm.conflictOpen', (i) => i.path === 'c.txt' && !i.merge), 'clicking the row opens the conflict editor')
+
+  // Stage Changes with markers still in the file: the worker refuses, the panel asks in VS Code's words, Yes forces it.
+  const stageCalls = () => calls.filter(([n]) => n === 'scm.stage')
+  const n0 = stageCalls().length
+  handlers['scm.stage'] = (i) => { if (!i.force && !i.deletion) throw Object.assign(new Error('c.txt still has conflict markers (<<<<<<< and >>>>>>>). Edit it, or accept a side.'), { code: 'conflict_markers' }); return status }
+  await click('[data-act="stage"][data-section="conflicts"]'); await tick()
+  check(d.getElementById('menu').textContent.includes('Are you sure you want to stage c.txt with merge conflicts?') && !d.querySelector('.notice.err'), 'markers left in: asks first, no error line')
+  await click('#menu [data-menu="confirmYes"]'); await tick()
+  check(stageCalls().length === n0 + 2 && stageCalls().at(-1)[1].force === true, 'Yes stages it with force')
+
+  // A file deleted by them and changed by us: Keep Our Version or Delete File, never a silent stage.
+  status.conflicts[0].conflict = 'UD'; await click('#repos [data-act="sync"]'); await tick()
+  const n1 = stageCalls().length
+  await click('[data-act="stage"][data-section="conflicts"]'); await tick()
+  check(stageCalls().length === n1 && d.getElementById('menu').textContent.includes('was deleted by them and modified by us') && d.getElementById('menu').textContent.includes('Keep Our Version'), 'modify/delete asks Keep Our Version or Delete File')
+  await click('#menu [data-menu="stageDelete"]'); await tick()
+  check(stageCalls().at(-1)[1].deletion === 'delete', 'Delete File removes it')
+  status.conflicts[0].conflict = 'UU'; await click('#repos [data-act="sync"]'); await tick()
+  delete handlers['scm.stage']
+
+  // Right-click: VS Code's merge-conflict entries, which edit the blocks and leave the file unstaged.
+  d.querySelector(rowSel).dispatchEvent(new w.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 10, clientY: 10 })); await tick()
+  const mt = d.getElementById('menu').textContent
+  check(['Open Conflicts', 'Resolve in Merge Editor', 'Open File', 'Stage Changes', 'Accept All Current', 'Accept All Incoming'].every((t) => mt.includes(t)), 'conflict row menu matches VS Code: ' + mt.replace(/\s+/g, ' '))
+  await click('#menu [data-menu="acceptAllFiles"][data-side="incoming"]'); await tick()
+  check(called('scm.conflictAcceptFiles', (i) => i.side === 'incoming' && i.paths[0] === 'c.txt') && !called('scm.resolve'), 'Accept All Incoming edits the blocks (no git checkout --theirs)')
+}
 
 // ---- menus ----
 await click('[data-act="branchMenu"]')
@@ -751,6 +788,17 @@ prCurrent = savedPrCurrent
   check(main().textContent.includes('Continue') && !main().disabled && main().dataset.act === 'commit', 'mid-merge, resolved: Continue is on')
   await click('[data-act="commitMenu"]')
   check(d.getElementById('menu').textContent.includes('Abort merge') && d.getElementById('menu').textContent.includes('Continue'), 'the menu offers Continue and Abort during a merge')
+  check(!d.getElementById('menu').textContent.includes('Skip Commit') && !d.querySelector('[data-act="skipOp"]'), 'a merge has no single commit to skip')
+  // A revert that stops on a conflict is an operation like the others: named, abortable, skippable.
+  await set({ operation: 'revert', conflicts: [{ path: 'c.txt', letter: '!' }] })
+  const opNotice = () => d.querySelector('.notice.op').textContent
+  check(opNotice().includes('Revert in progress · 1 conflict') && !opNotice().includes('conflict(s)'), 'revert is named in the notice, with a counted noun: ' + opNotice())
+  await set({ conflicts: [] })
+  await click('[data-act="skipOp"]'); await tick()
+  check(called('scm.skip'), 'Skip commit sends scm.skip')
+  await click('[data-act="commitMenu"]')
+  check(d.getElementById('menu').textContent.includes('Skip Commit') && d.getElementById('menu').textContent.includes('Abort revert'), 'the menu offers Skip and Abort during a revert')
+  d.body.dispatchEvent(new w.MouseEvent('click', { bubbles: true }))
   await set({ operation: null, staged: [], changes: [], ahead: 0, behind: 0 })
   await click('[data-act="commitMenu"]')
   const m = d.getElementById('menu').textContent.replace(/\s+/g, ' ')

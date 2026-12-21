@@ -18,7 +18,7 @@ test('reads a rename with its source path and conflicts', () => {
   const s = parseStatus('## topic\0R  new.ts\0old.ts\0UU both.ts\0')
   assert.equal(s.upstream, null)
   assert.deepEqual(s.staged, [{ path: 'new.ts', from: 'old.ts', letter: 'R' }])
-  assert.deepEqual(s.conflicts, [{ path: 'both.ts', letter: '!' }])
+  assert.deepEqual(s.conflicts, [{ path: 'both.ts', letter: '!', conflict: 'UU' }])
 })
 
 test('reads a branch with no commits yet', () => {

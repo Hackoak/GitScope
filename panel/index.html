@@ -81,7 +81,7 @@
           text-align: center; background: color-mix(in srgb, var(--orca-foreground) 16%, transparent); }
   .file { padding-left: 28px; cursor: pointer; }
   .file .ficon { color: var(--dim); }
-  .file .fname { white-space: nowrap; }
+  .file .fname { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 0 1 auto; }
   /* The folder grows, so the status letter always sticks to the right edge. */
   .file .fdir { color: var(--dim); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1; }
   .file .acts { display: none; align-items: center; }
@@ -90,7 +90,6 @@
   .file:hover .fstat, .row.pending .fstat { display: none; }
   .file .letter { width: 14px; text-align: center; font-weight: 600; flex: none; }
   .file.deleted .fname { text-decoration: line-through; opacity: .7; }
-  .accept { padding: 0 8px 2px 50px; display: flex; gap: 12px; }
   .link { color: var(--orca-primary, #3794ff); font-size: 12px; }
   .link:hover { text-decoration: underline; }
   .danger { color: var(--orca-destructive, #f14c4c) !important; opacity: 1 !important; }
@@ -810,6 +809,43 @@ async function mutate(name, input, after) {
   })
 }
 
+/** VS Code's tooltip words for git's conflict codes. */
+const CONFLICT_KIND = { UU: 'Both Modified', AA: 'Both Added', DD: 'Both Deleted', AU: 'Added By Us', UA: 'Added By Them', DU: 'Deleted By Us', UD: 'Deleted By Them' }
+
+/**
+ * Stage Changes on Merge Changes rows, as VS Code's git.stage does it: a file deleted on one side asks Keep or
+ * Delete; a file still holding conflict markers (or any other unresolved kind) asks "Are you sure you want to
+ * stage … with merge conflicts?"; a file whose markers are all gone is staged straight away.
+ */
+async function stageChecked(paths, anchor) {
+  const at = anchor && anchor.isConnected !== false ? anchor : document.body
+  const code = new Map(((state.status && state.status.conflicts) || []).map((e) => [e.path, e.conflict]))
+  const deletion = paths.filter((p) => code.get(p) === 'DU' || code.get(p) === 'UD')
+  if (deletion.length === 1 && paths.length === 1) {
+    const them = code.get(paths[0]) === 'UD'
+    openMenu(at, `<div class="consent">File "${esc(baseName(paths[0]))}" was deleted by ${them ? 'them and modified by us' : 'us and modified by them'}. What would you like to do?</div>` +
+      mi(them ? 'Keep Our Version' : 'Keep Their Version', 'stageKeep', `data-path="${esc(paths[0])}"`) +
+      mi('Delete File', 'stageDelete', `data-path="${esc(paths[0])}"`) + '<div class="msep"></div>' + mi('Cancel', 'noop'))
+    return
+  }
+  const ask = (n, first) => confirmMenu(at, n > 1 ? `Are you sure you want to stage ${n} files with merge conflicts?` : `Are you sure you want to stage ${baseName(first)} with merge conflicts?`,
+    'Yes', () => mutate('scm.stage', { paths, force: true }))
+  // Kinds with no text markers to check (added or deleted on one side, both deleted) always ask, as in VS Code.
+  const unchecked = paths.filter((p) => code.has(p) && !['UU', 'AA'].includes(code.get(p)))
+  if (unchecked.length) { ask(unchecked.length, unchecked[0]); return }
+  state.wtAt = 0; state.prAt = 0
+  try {
+    applyStatus(await req('scm.stage', { paths }))
+    await loadExtras(); render()
+  } catch (e) {
+    const text = (e && e.message) || String(e)
+    if ((e && e.code === 'conflict_markers') || /conflict markers/.test(text)) {
+      const m = /^(\d+) files/.exec(text)
+      ask(m ? Number(m[1]) : 1, paths.length === 1 ? paths[0] : text.split(' still')[0])
+    } else fail(e)
+  }
+}
+
 async function loadDiff(section, path, letter) {
   const key = section + ':' + path
   const staged = section === 'staged'
@@ -875,13 +911,18 @@ function noticeHTML() {
   if (state.info) h += `<div class="notice ok"><span class="grow">${esc(state.info)}</span></div>`
   if (state.error) h += `<div class="notice err"><span class="grow">${esc(state.error)}</span>${btn('close', 'Dismiss', 'dismissError')}</div>`
   if (s && s.operation) {
-    const name = { merge: 'Merge', rebase: 'Rebase', 'cherry-pick': 'Cherry-pick' }[s.operation]
+    const name = OP_NAME[s.operation] || s.operation
     const armed = state.pending === 'abort'
-    h += `<div class="notice op"><span class="grow">${name} in progress${s.conflicts.length ? ' · ' + s.conflicts.length + ' conflict(s)' : ''}</span>` +
-      `<button class="link ${armed ? 'danger' : ''}" data-act="abort">${armed ? 'Press again to abort' : 'Abort'}</button></div>`
+    const n = s.conflicts.length
+    // A rebase, cherry-pick or revert can drop the commit it stopped on; a merge has no single commit to skip.
+    const skip = s.operation !== 'merge' ? `<button class="link" data-act="skipOp" ${state.busy ? 'disabled' : ''}>Skip commit</button>` : ''
+    h += `<div class="notice op"><span class="grow">${esc(name)} in progress${n ? ' · ' + n + (n === 1 ? ' conflict' : ' conflicts') : ''}</span>` +
+      skip + `<button class="link ${armed ? 'danger' : ''}" data-act="abort">${armed ? 'Press again to abort' : 'Abort'}</button></div>`
   }
   return h
 }
+
+const OP_NAME = { merge: 'Merge', rebase: 'Rebase', 'cherry-pick': 'Cherry-pick', revert: 'Revert' }
 
 function secHeader(key, title, tools) {
   const open = !state.collapsed[key]
@@ -985,7 +1026,7 @@ function renderChanges(s) {
   setHTML($('changesHead'), secHeader('changes', 'Changes', viewToggle + (total ? `<span class="pill">${total}</span>` : '')))
   $('changesBody').classList.toggle('hidden', !!state.collapsed.changes)
   let h = ''
-  h += group('conflicts', 'Merge Conflicts', s.conflicts)
+  h += group('conflicts', 'Merge Changes', s.conflicts)
   h += group('staged', 'Staged Changes', s.staged)
   h += group('changesGroup', 'Changes', s.changes)
   setHTML($('lists'), h)
@@ -997,7 +1038,7 @@ function group(key, title, entries) {
   const open = !state.collapsed[key]
   let tools = ''
   const openAll = btn('diff', 'Open all', 'openGroup', `data-section="${section}"`)
-  if (section === 'conflicts') tools = openAll
+  if (section === 'conflicts') tools = openAll + btn('plus', 'Stage all', 'stageAllMerge')
   else if (section === 'staged') tools = openAll + btn('stash', 'Stash', 'stashAll') + btn('minus', 'Unstage all', 'unstageAll')
   else if (section === 'changes') {
     const armed = state.pending === 'all:changes'
@@ -1061,7 +1102,7 @@ function folderRow(section, dir, depth, closed) {
   else if (section === 'changes') {
     acts = btn('discard', armed ? 'Click again' : 'Discard', 'folderDiscard', attrs, armed ? 'danger' : '') +
       btn('plus', 'Stage', 'folderStage', attrs)
-  } else acts = btn('plus', 'Resolve', 'folderStage', attrs)
+  } else acts = btn('plus', 'Stage Changes', 'folderStage', attrs)
   return `<div class="row file folder ${armed ? 'pending' : ''}" style="padding-left:${treePad(depth)}px" data-act="toggleFolder" ${attrs} title="${esc(dir.path)}">` +
     `<span class="ficon">${icon(closed ? 'chevR' : 'chevD')}</span><span class="ficon">${icon('folder')}</span><span class="fname">${esc(dir.name)}</span>` +
     `<span class="acts">${acts}</span><span class="pill count">${countFiles(dir)}</span></div>`
@@ -1088,19 +1129,18 @@ function fileRow(section, e, depth) {
   const armed = state.pending === 'file:' + key
   const attrs = `data-section="${section}" data-path="${esc(e.path)}" data-letter="${esc(e.letter)}"`
   // The row itself opens Orca's diff tab; this extra button keeps the inline hunk view for staging single hunks.
-  let acts = btn('open', 'Open file', 'openFile', attrs) + btn('diff', 'Hunks', 'toggleDiff', attrs)
+  const conflict = section === 'conflicts'
+  // A conflicted file has no hunks to stage (git shows it as a combined diff); its markers are edited in the file.
+  let acts = btn('open', 'Open file', 'openFile', attrs) + (conflict ? '' : btn('diff', 'Hunks', 'toggleDiff', attrs))
   if (section === 'staged') acts += btn('minus', 'Unstage', 'unstage', attrs)
   else if (section === 'changes') acts += btn('discard', armed ? 'Click again' : 'Discard', 'discard', attrs, armed ? 'danger' : '') + btn('plus', 'Stage', 'stage', attrs)
-  else acts += btn('plus', 'Resolve', 'stage', attrs)
+  else acts += btn('plus', 'Stage Changes', 'stage', attrs)
   // In the tree the folder is already shown above the file, so the row drops its path and indents instead.
   const indent = tree ? ` style="padding-left:${treePad(depth) + TREE_STEP}px"` : ''
-  let h = `<div class="row file ${e.letter === 'D' ? 'deleted' : ''} ${armed ? 'pending' : ''}" data-act="openDiffTab" ${attrs}${indent} title="${esc(e.path)}">` +
+  const tip = conflict && e.conflict ? `${e.path} • Conflict: ${CONFLICT_KIND[e.conflict] || e.conflict}` : e.path
+  let h = `<div class="row file ${e.letter === 'D' ? 'deleted' : ''} ${armed ? 'pending' : ''}" data-act="${conflict ? 'openConflict' : 'openDiffTab'}" ${attrs}${indent} title="${esc(tip)}">` +
     `<span class="ficon">${icon('file')}</span><span class="fname">${esc(baseName(e.path))}</span><span class="fdir">${tree ? '' : esc(dirName(e.path))}</span>` +
     `<span class="acts">${acts}</span>${statHTML(e)}<span class="letter" style="color:${LETTER_COLOR[e.letter] || 'inherit'}">${esc(e.letter)}</span></div>`
-  if (section === 'conflicts') {
-    h += `<div class="accept"><button class="link" data-act="accept" data-side="ours" ${attrs}>Accept Current Change</button>` +
-      `<button class="link" data-act="accept" data-side="theirs" ${attrs}>Accept Incoming Change</button></div>`
-  }
   if (e.from) h += `<div class="quiet" style="padding-left:50px">renamed from ${esc(e.from)}</div>`
   if (state.openDiff === key) h += diffHTML(section, e)
   return h
@@ -1860,7 +1900,8 @@ function commitMenu(anchor) {
   const op = s.operation
   let h = ''
   if (op) {
-    h += mi('Continue', 'commit', '', busy || s.conflicts.length > 0, s.conflicts.length ? 'Resolve conflicts' : op) + mi('Abort ' + op, 'abortOp', '', busy) + '<div class="msep"></div>'
+    h += mi('Continue', 'commit', '', busy || s.conflicts.length > 0, s.conflicts.length ? 'Resolve conflicts' : op) +
+      (op !== 'merge' ? mi('Skip Commit', 'skipOp', '', busy, 'drops it') : '') + mi('Abort ' + op, 'abortOp', '', busy) + '<div class="msep"></div>'
   } else {
     h += mi('Commit', 'commit', '', busy || !!nothing, nothing) + mi('Commit (Amend)', 'commitAmend', '', busy) +
       mi('Commit &amp; Push', 'commitPush', '', busy || !!nothing, nothing) + mi('Commit &amp; Sync', 'commitSync', '', busy || !!nothing, nothing) +
@@ -1992,8 +2033,8 @@ function arm(key) { if (state.pending === key) { state.pending = null; return tr
 /** Opens diffs in the editor area; capped so a huge tree cannot flood the tabs. */
 async function openFiles(entries) {
   const cap = 20
-  for (const [e, staged] of entries.slice(0, cap)) {
-    try { await req('scm.diffOpen', { path: e.path, staged }) } catch (err) { fail(err); return }
+  for (const [e, staged, asFile] of entries.slice(0, cap)) {
+    try { await req(asFile ? 'scm.conflictOpen' : 'scm.diffOpen', asFile ? { path: e.path } : { path: e.path, staged }) } catch (err) { fail(err); return }
   }
   if (entries.length > cap) toast(`Opened the first ${cap} of ${entries.length} files`)
 }
@@ -2036,12 +2077,12 @@ const actions = {
   // Opens changed files' diffs in the editor area, as VS Code's "Open All Changes" does.
   async openAllChanges() {
     const s = state.status
-    await openFiles([...s.conflicts.map((e) => [e, false]), ...s.staged.map((e) => [e, true]), ...s.changes.map((e) => [e, false])])
+    await openFiles([...s.conflicts.map((e) => [e, false, true]), ...s.staged.map((e) => [e, true]), ...s.changes.map((e) => [e, false])])
   },
   openGroup(el) {
     const s = state.status, section = el.dataset.section
     const list = section === 'staged' ? s.staged : section === 'conflicts' ? s.conflicts : s.changes
-    return openFiles(list.map((e) => [e, section === 'staged']))
+    return openFiles(list.map((e) => [e, section === 'staged', section === 'conflicts']))
   },
   dismissError() { state.error = null; render() },
   toggle(el) {
@@ -2221,14 +2262,16 @@ const actions = {
   // Opens Orca's own diff tab in the editor area, like clicking a change in VS Code.
   openDiffTab(el) { run(() => req('scm.diffOpen', { path: el.dataset.path, staged: el.dataset.section === 'staged' })) },
   openFile(el) { run(() => req('scm.open', { path: el.dataset.path })) },
-  stage(el) { mutate('scm.stage', { paths: [el.dataset.path] }) },
+  stage(el) { stageChecked([el.dataset.path], el) },
   unstage(el) { mutate('scm.unstage', { paths: [el.dataset.path] }) },
   discard(el) { if (arm('file:' + el.dataset.section + ':' + el.dataset.path)) mutate('scm.discard', { paths: [el.dataset.path] }) },
   stageAll() { mutate('scm.stage', { paths: state.status.changes.map((e) => e.path) }) },
   unstageAll() { mutate('scm.unstage', { paths: state.status.staged.map((e) => e.path) }) },
   discardAll() { if (arm('all:changes')) mutate('scm.discard', { paths: state.status.changes.map((e) => e.path) }) },
-  accept(el) { mutate('scm.resolve', { paths: [el.dataset.path], side: el.dataset.side }) },
+  openConflict(el) { run(() => req('scm.conflictOpen', { path: el.dataset.path })) },
+  stageAllMerge(el) { stageChecked(state.status.conflicts.map((e) => e.path), el) },
   abort() { if (arm('abort')) mutate('scm.abort', {}) },
+  skipOp() { mutate('scm.skip', {}, () => toast('Skipped that commit')) },
   hunk(el) {
     const { section, path, letter, hunk } = el.dataset
     const action = el.dataset.do
@@ -2273,7 +2316,7 @@ const actions = {
     render()
   },
   toggleFolder(el) { const k = el.dataset.section + ':' + el.dataset.folder; state.treeCollapsed[k] = !state.treeCollapsed[k]; render() },
-  folderStage(el) { mutate('scm.stage', { paths: pathsUnder(el) }) },
+  folderStage(el) { stageChecked(pathsUnder(el), el) },
   folderUnstage(el) { mutate('scm.unstage', { paths: pathsUnder(el) }) },
   folderDiscard(el) { if (arm('folder:' + el.dataset.section + ':' + el.dataset.folder)) mutate('scm.discard', { paths: pathsUnder(el) }) },
   // Shows the other worktree's Orca workspace; Orca then reports the new focus and this panel follows.
@@ -2343,12 +2386,21 @@ const menuActions = {
   toggleMerges() { state.hideMerges = !state.hideMerges; saveSnapshot(); loadHistory() },
   togglePhotosMenu() { actions.togglePhotos(commitsAnchor || document.body) },
   wtDo(el) { run(async () => { await req('scm.sync', { action: el.dataset.do, workspaceId: el.dataset.ws }); state.wtAt = 0; await loadExtras() }) },
+  // VS Code's merge-conflict menu on Merge Changes rows: every block of the file takes one side. Nothing is staged.
+  acceptAllFiles(el) {
+    const paths = el.dataset.folder ? pathsUnder(el) : [el.dataset.path]
+    mutate('scm.conflictAcceptFiles', { paths, side: el.dataset.side }, () => toast(`Accepted all ${el.dataset.side} changes`))
+  },
+  stageKeep(el) { mutate('scm.stage', { paths: [el.dataset.path], force: true }) },
+  stageDelete(el) { mutate('scm.stage', { paths: [el.dataset.path], deletion: 'delete' }) },
+  fOpenConflict(el) { run(() => req('scm.conflictOpen', { path: el.dataset.path })) },
+  fMergeEditor(el) { run(() => req('scm.conflictOpen', { path: el.dataset.path, merge: true })) },
   // Right-click on a changed file.
   fOpenChanges(el) { actions.openDiffTab(el) },
   fOpenFile(el) { actions.openFile(el) },
   fStage(el) { mutate('scm.stage', { paths: [el.dataset.path] }) },
   fUnstage(el) { mutate('scm.unstage', { paths: [el.dataset.path] }) },
-  fResolve(el) { mutate('scm.stage', { paths: [el.dataset.path] }) },
+  fResolve(el) { stageChecked([el.dataset.path], repoMenuAnchorFor(el)) },
   fDiscardAsk(el) {
     openMenu(repoMenuAnchorFor(el), `<div class="consent">Discard changes to ${esc(baseName(el.dataset.path))}?<br><br>This cannot be undone.</div>` +
       mi('Discard', 'fDiscardYes', `data-path="${esc(el.dataset.path)}"`) + mi('Cancel', 'noop'))
@@ -2559,9 +2611,13 @@ document.addEventListener('contextmenu', (e) => {
   const { section, path, letter } = row.dataset
   const attr = `data-path="${esc(path)}" data-section="${esc(section)}" data-letter="${esc(letter || '')}"`
   const untracked = letter === 'U'
-  let h = mi('Open Changes', 'fOpenChanges', attr, letter === 'D' && false, '', 'diff') + mi('Open File', 'fOpenFile', attr, letter === 'D', '', 'open') + '<div class="msep"></div>'
+  const merge = section === 'conflicts'
+  let h = merge
+    ? mi('Open Conflicts', 'fOpenConflict', attr, false, '', 'diff') + mi('Resolve in Merge Editor', 'fMergeEditor', attr, false, '', 'diff') + mi('Open File', 'fOpenFile', attr, false, '', 'open') + '<div class="msep"></div>'
+    : mi('Open Changes', 'fOpenChanges', attr, letter === 'D' && false, '', 'diff') + mi('Open File', 'fOpenFile', attr, letter === 'D', '', 'open') + '<div class="msep"></div>'
   if (section === 'staged') h += mi('Unstage Changes', 'fUnstage', attr, false, '', 'minus')
-  else if (section === 'conflicts') h += mi('Mark as Resolved', 'fResolve', attr, false, '', 'check')
+  else if (merge) h += mi('Stage Changes', 'fResolve', attr, false, '', 'plus') +
+    mi('Accept All Current', 'acceptAllFiles', attr + ' data-side="current"', false, '', 'check') + mi('Accept All Incoming', 'acceptAllFiles', attr + ' data-side="incoming"', false, '', 'check')
   else h += mi('Stage Changes', 'fStage', attr, false, '', 'plus') + mi('Discard Changes…', 'fDiscardAsk', attr, false, '', 'discard')
   h += '<div class="msep"></div>' + mi('Copy Path', 'fCopyPath', attr, false, '', 'copy') + mi('Copy Relative Path', 'fCopyRel', attr, false, '', 'copy') +
     mi('Reveal in File Manager', 'fReveal', attr, letter === 'D', '', 'folder')
@@ -2582,7 +2638,8 @@ document.addEventListener('contextmenu', (e) => {
   const attr = `data-section="${esc(section)}" data-folder="${esc(folder)}" data-path="${esc(folder)}"`
   let h = ''
   if (section === 'staged') h += mi('Unstage Changes', 'folderUnstage', attr, false, '', 'minus')
-  else if (section === 'conflicts') h += mi('Stage Changes', 'folderStage', attr, false, '', 'plus')
+  else if (section === 'conflicts') h += mi('Stage Changes', 'folderStage', attr, false, '', 'plus') +
+    mi('Accept All Current', 'acceptAllFiles', attr + ' data-side="current"', false, '', 'check') + mi('Accept All Incoming', 'acceptAllFiles', attr + ' data-side="incoming"', false, '', 'check')
   else h += mi('Stage Changes', 'folderStage', attr, false, '', 'plus') + mi('Discard Changes…', 'folderDiscardAsk', attr, false, '', 'discard')
   if (section === 'changes') h += mi('Add to .gitignore', 'fIgnore', attr, false, '', 'minus')
   h += '<div class="msep"></div>' + mi('Copy Path', 'fCopyPath', attr, false, '', 'copy') + mi('Copy Relative Path', 'fCopyRel', attr, false, '', 'copy') +
@@ -2594,7 +2651,12 @@ document.addEventListener('contextmenu', (e) => {
 function stashApplyDo(index, action) {
   const st = state.stashes.find((x) => x.index === index)
   const message = st ? st.message : ''
-  return mutate('scm.stashApply', { index, action }, () => { if (fillMessage(message, false)) toast('Stash message added to the commit box.') })
+  const before = state.status ? state.status.conflicts.length : 0
+  return mutate('scm.stashApply', { index, action }, () => {
+    // Git keeps a stash whose pop stopped on conflicts, so say so instead of letting "pop" look done.
+    if (state.status && state.status.conflicts.length > before) toast(action === 'pop' ? 'The stash conflicted, so it was kept. Resolve the files, then drop it.' : 'The stash conflicted. Resolve the files below.')
+    else if (fillMessage(message, false)) toast('Stash message added to the commit box.')
+  })
 }
 
 /* ---------- stashes: GitLens's stash actions, from its manifest (inline buttons and the context menu) ---------- */

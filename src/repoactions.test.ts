@@ -211,7 +211,8 @@ test('runs GitLens\'s commit actions, refusing unsafe input and anything while a
     // A conflicting cherry-pick leaves an operation open, and then nothing else may start.
     sh(dir, 'switch', '-q', '-c', 'x1', base); const x1 = commitFile(dir, 'a.txt', 'x1\n', 'x1')
     sh(dir, 'switch', '-q', 'main'); commitFile(dir, 'a.txt', 'main edit\n', 'main edit')
-    await assert.rejects(worker.request('scm.commitAction', { ...w, hash: x1, action: 'cherry-pick' }))
+    // Stopping on the conflict is a normal result: the status shows the open cherry-pick.
+    assert.equal((await worker.request('scm.commitAction', { ...w, hash: x1, action: 'cherry-pick' })).operation, 'cherry-pick')
     await assert.rejects(worker.request('scm.commitAction', { ...w, hash: base, action: 'reset', mode: 'hard' }), /Finish or abort the current cherry-pick/)
   })
 })

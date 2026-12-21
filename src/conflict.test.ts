@@ -93,3 +93,272 @@ test('keeps our side of a modify/delete conflict, and aborts a merge', async () 
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+/** A fresh repo with one commit holding `files`. */
+function baseRepo(files: Record<string, string>): string {
+  const dir = mkdtempSync(join(tmpdir(), 'scm-conflict-'))
+  sh(dir, 'init', '-q', '-b', 'main')
+  sh(dir, 'config', 'user.email', 't@example.com')
+  sh(dir, 'config', 'user.name', 'T')
+  for (const [f, c] of Object.entries(files)) writeFileSync(join(dir, f), c)
+  sh(dir, 'add', '.')
+  sh(dir, 'commit', '-q', '-m', 'base')
+  return dir
+}
+
+/** `topic` and `main` each commit their own content for every file in `edits`; HEAD is left on main. */
+function diverged(files: Record<string, string>, main: Record<string, string>, topic: Record<string, string>[]): string {
+  const dir = baseRepo(files)
+  sh(dir, 'switch', '-q', '-c', 'topic')
+  topic.forEach((commit, i) => {
+    for (const [f, c] of Object.entries(commit)) writeFileSync(join(dir, f), c)
+    sh(dir, 'commit', '-q', '-am', `topic ${i + 1}`)
+  })
+  sh(dir, 'switch', '-q', 'main')
+  for (const [f, c] of Object.entries(main)) writeFileSync(join(dir, f), c)
+  sh(dir, 'commit', '-q', '-am', 'main change')
+  return dir
+}
+
+const w = { workspaceId: 'w1' }
+const code = async (p: Promise<unknown>) => { try { await p; return 'ok' } catch (e) { return (e as { code?: string }).code ?? String((e as Error).message) } }
+
+test('a merge that stops on conflicts is a normal result, and conflict markers are never staged or committed', async () => {
+  const dir = diverged({ 'a.txt': 'base\n' }, { 'a.txt': 'main\n' }, [{ 'a.txt': 'topic\n' }])
+  try {
+    const worker = await mount(dir)
+    let status = await worker.request('scm.branchAction', { ...w, action: 'merge', name: 'topic' })
+    assert.equal(status.operation, 'merge')
+    assert.deepEqual(status.conflicts.map((e) => e.path), ['a.txt'])
+    // A second merge or rebase on top of an unfinished one is refused before git runs.
+    await assert.rejects(worker.request('scm.branchAction', { ...w, action: 'rebase', name: 'topic' }), /Finish or abort the merge/)
+
+    // "Commit All" would `git add -A` the markers into the merge commit.
+    assert.equal(await code(worker.request('scm.commit', { ...w, message: '', amend: false, scope: 'all' })), 'unresolved_conflicts')
+    // "Resolve" / "Mark as Resolved" stage the file: refused while the markers are still in it.
+    assert.equal(await code(worker.request('scm.stage', { ...w, paths: ['a.txt'] })), 'conflict_markers')
+    assert.equal(await code(worker.request('scm.stage', { ...w, paths: ['.'] })), 'conflict_markers')
+
+    writeFileSync(join(dir, 'a.txt'), 'main and topic\n')
+    status = await worker.request('scm.stage', { ...w, paths: ['a.txt'] })
+    assert.deepEqual(status.conflicts, [])
+    status = await worker.request('scm.commit', { ...w, message: '', amend: false })
+    assert.equal(status.operation, null)
+    assert.equal(sh(dir, 'rev-list', '--parents', '-n1', 'HEAD').trim().split(' ').length, 3)
+    await worker.deactivate()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('staging a file that still has markers is allowed when asked for explicitly', async () => {
+  const dir = diverged({ 'a.txt': 'base\n' }, { 'a.txt': 'main\n' }, [{ 'a.txt': 'topic\n' }])
+  try {
+    const worker = await mount(dir)
+    await worker.request('scm.branchAction', { ...w, action: 'merge', name: 'topic' })
+    const status = await worker.request('scm.stage', { ...w, paths: ['a.txt'], force: true })
+    assert.deepEqual(status.conflicts, [])
+    await worker.deactivate()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('a revert that conflicts shows as an operation that can be continued without a message, or aborted', async () => {
+  const dir = baseRepo({ 'a.txt': '1\n' })
+  try {
+    writeFileSync(join(dir, 'a.txt'), '2\n'); sh(dir, 'commit', '-q', '-am', 'two')
+    const two = sh(dir, 'rev-parse', 'HEAD').trim()
+    writeFileSync(join(dir, 'a.txt'), '3\n'); sh(dir, 'commit', '-q', '-am', 'three')
+    const worker = await mount(dir)
+
+    let status = await worker.request('scm.commitAction', { ...w, hash: two, action: 'revert' })
+    assert.equal(status.operation, 'revert')
+    status = await worker.request('scm.abort', w)
+    assert.equal(status.operation, null)
+    assert.equal(readFileSync(join(dir, 'a.txt'), 'utf8'), '3\n')
+
+    await worker.request('scm.commitAction', { ...w, hash: two, action: 'revert' })
+    await worker.request('scm.resolve', { ...w, paths: ['a.txt'], side: 'theirs' })
+    status = await worker.request('scm.commit', { ...w, message: '', amend: false })
+    assert.equal(status.operation, null)
+    assert.match(sh(dir, 'log', '-1', '--format=%s'), /^Revert "two"/)
+    await worker.deactivate()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('a cherry-pick left empty by the resolution says so, and Skip moves past it', async () => {
+  const dir = diverged({ 'a.txt': 'base\n' }, { 'a.txt': 'main\n' }, [{ 'a.txt': 'topic\n' }])
+  try {
+    const worker = await mount(dir)
+    const pick = sh(dir, 'rev-parse', 'topic').trim()
+    let status = await worker.request('scm.commitAction', { ...w, hash: pick, action: 'cherry-pick' })
+    assert.equal(status.operation, 'cherry-pick')
+    await worker.request('scm.resolve', { ...w, paths: ['a.txt'], side: 'ours' })
+    assert.equal(await code(worker.request('scm.commit', { ...w, message: '', amend: false })), 'empty_after_resolve')
+    status = await worker.request('scm.skip', w)
+    assert.equal(status.operation, null)
+    assert.equal(sh(dir, 'log', '-1', '--format=%s').trim(), 'main change')
+    await assert.rejects(worker.request('scm.skip', w))
+    await worker.deactivate()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('a rebase stops on each conflicting commit as a normal result, and Skip drops one', async () => {
+  const dir = diverged({ 'a.txt': 'base\n', 'b.txt': 'base\n' }, { 'a.txt': 'main\n', 'b.txt': 'main\n' }, [{ 'a.txt': 'topic\n' }, { 'b.txt': 'topic\n' }])
+  try {
+    sh(dir, 'switch', '-q', 'topic')
+    const worker = await mount(dir)
+    let status = await worker.request('scm.branchAction', { ...w, action: 'rebase', name: 'main' })
+    assert.equal(status.operation, 'rebase')
+    assert.deepEqual(status.conflicts.map((e) => e.path), ['a.txt'])
+
+    await worker.request('scm.resolve', { ...w, paths: ['a.txt'], side: 'theirs' })
+    // Continue replays the next commit, which conflicts too: that is the next step, not an error.
+    status = await worker.request('scm.commit', { ...w, message: '', amend: false })
+    assert.equal(status.operation, 'rebase')
+    assert.deepEqual(status.conflicts.map((e) => e.path), ['b.txt'])
+
+    status = await worker.request('scm.skip', w)
+    assert.equal(status.operation, null)
+    assert.deepEqual([readFileSync(join(dir, 'a.txt'), 'utf8'), readFileSync(join(dir, 'b.txt'), 'utf8')], ['topic\n', 'main\n'])
+    await worker.deactivate()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('a stash pop that conflicts returns the conflicts and keeps the stash', async () => {
+  const dir = baseRepo({ 'a.txt': 'base\n' })
+  try {
+    writeFileSync(join(dir, 'a.txt'), 'stashed\n'); sh(dir, 'stash', '-q')
+    writeFileSync(join(dir, 'a.txt'), 'committed\n'); sh(dir, 'commit', '-q', '-am', 'c')
+    const worker = await mount(dir)
+    const status = await worker.request('scm.stashApply', { ...w, index: 0, action: 'pop' })
+    assert.deepEqual(status.conflicts.map((e) => e.path), ['a.txt'])
+    assert.equal(sh(dir, 'stash', 'list').trim().split('\n').length, 1)
+    await worker.deactivate()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('a pull on a diverged branch merges by default, stops on conflicts, and Sync does not push the half-done merge', async () => {
+  const up = baseRepo({ 'a.txt': 'base\n' })
+  const dir = mkdtempSync(join(tmpdir(), 'scm-conflict-clone-'))
+  try {
+    sh(up, 'config', 'receive.denyCurrentBranch', 'ignore')
+    sh(tmpdir(), 'clone', '-q', up, dir)
+    sh(dir, 'config', 'user.email', 't@example.com')
+    sh(dir, 'config', 'user.name', 'T')
+    writeFileSync(join(up, 'a.txt'), 'remote\n'); sh(up, 'commit', '-q', '-am', 'remote')
+    writeFileSync(join(dir, 'a.txt'), 'local\n'); sh(dir, 'commit', '-q', '-am', 'local')
+    const before = sh(up, 'rev-parse', 'HEAD')
+    const worker = await mount(dir)
+    const status = await worker.request('scm.sync', { ...w, action: 'sync' })
+    assert.equal(status.operation, 'merge')
+    assert.deepEqual(status.conflicts.map((e) => e.path), ['a.txt'])
+    assert.equal(sh(up, 'rev-parse', 'HEAD'), before)
+    await worker.deactivate()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+    rmSync(up, { recursive: true, force: true })
+  }
+})
+
+/** a.txt has a clean change from each side around one conflicting line, so a whole-file side would lose one. */
+function cleanAroundConflict(): string {
+  return diverged(
+    { 'a.txt': 'one\ntwo\nthree\nfour\nfive\n' },
+    { 'a.txt': 'ONE (main)\ntwo\nthree main\nfour\nfive\n' },
+    [{ 'a.txt': 'one\ntwo\nthree topic\nfour\nFIVE (topic)\n' }]
+  )
+}
+
+test('the conflict editor reads blocks, accepts one side of one block and keeps both sides\' clean changes', async () => {
+  const dir = cleanAroundConflict()
+  try {
+    const worker = await mount(dir)
+    const status = await worker.request('scm.branchAction', { ...w, action: 'merge', name: 'topic' })
+    assert.equal(status.conflicts[0].conflict, 'UU')
+    let file = await worker.request('scm.conflictRead', { ...w, path: 'a.txt' })
+    assert.equal(file.blocks.length, 1)
+    assert.deepEqual([file.blocks[0].current, file.blocks[0].incoming, file.blocks[0].currentLabel, file.blocks[0].incomingLabel], [['three main'], ['three topic'], 'HEAD', 'topic'])
+
+    // A stale hash (the file changed after it was shown) is refused, and nothing is written.
+    assert.equal(await code(worker.request('scm.conflictApply', { ...w, path: 'a.txt', which: 0, side: 'incoming', hash: 'stale' })), 'conflict')
+    const applied = await worker.request('scm.conflictApply', { ...w, path: 'a.txt', which: 0, side: 'both', hash: file.hash })
+    file = applied
+    assert.deepEqual(file.blocks, [])
+    assert.equal(readFileSync(join(dir, 'a.txt'), 'utf8'), 'ONE (main)\ntwo\nthree main\nthree topic\nfour\nFIVE (topic)\n')
+    // Accepting a side does not stage: the file is still listed until it is marked resolved.
+    assert.deepEqual((await worker.request('scm.status', w)).conflicts.map((e) => e.path), ['a.txt'])
+
+    // Undo writes back the exact text the accept replaced; Redo puts the accept back. Both check the hash first.
+    const withMarkers = applied.undo
+    assert.match(withMarkers, /^<<<<<<< HEAD$/m)
+    assert.equal(await code(worker.request('scm.conflictRestore', { ...w, path: 'a.txt', text: withMarkers, hash: 'stale' })), 'conflict')
+    const undone = await worker.request('scm.conflictRestore', { ...w, path: 'a.txt', text: withMarkers, hash: file.hash })
+    assert.equal(undone.blocks.length, 1)
+    assert.equal(readFileSync(join(dir, 'a.txt'), 'utf8'), withMarkers)
+    const redone = await worker.request('scm.conflictRestore', { ...w, path: 'a.txt', text: undone.undo, hash: undone.hash })
+    assert.deepEqual(redone.blocks, [])
+    assert.equal(redone.undo, withMarkers)
+
+    // Each side's commit and ref, and the last commit that changed the file there (Previous / Next Revision).
+    const sides = await worker.request('scm.conflictSides', { ...w, path: 'a.txt' })
+    assert.equal(sides.current?.hash, sh(dir, 'rev-parse', 'HEAD').trim())
+    assert.equal(sides.current?.ref, 'refs/heads/main')
+    assert.equal(sides.current?.last, sh(dir, 'log', '-1', '--format=%H', 'HEAD', '--', 'a.txt').trim())
+    assert.equal(sides.incoming?.hash, sh(dir, 'rev-parse', 'MERGE_HEAD').trim())
+    assert.equal(sides.incoming?.ref, 'refs/heads/topic')
+    assert.equal(sides.incoming?.last, sh(dir, 'rev-parse', 'topic').trim())
+    await worker.deactivate()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('Accept All Incoming from the list edits only the blocks, and Complete Merge writes choices and stages', async () => {
+  const dir = cleanAroundConflict()
+  try {
+    const worker = await mount(dir)
+    await worker.request('scm.branchAction', { ...w, action: 'merge', name: 'topic' })
+    let status = await worker.request('scm.conflictAcceptFiles', { ...w, paths: ['a.txt'], side: 'incoming' })
+    assert.equal(readFileSync(join(dir, 'a.txt'), 'utf8'), 'ONE (main)\ntwo\nthree topic\nfour\nFIVE (topic)\n')
+    assert.deepEqual(status.conflicts.map((e) => e.path), ['a.txt'])
+
+    sh(dir, 'merge', '--abort')
+    await worker.request('scm.branchAction', { ...w, action: 'merge', name: 'topic' })
+    const file = await worker.request('scm.conflictRead', { ...w, path: 'a.txt' })
+    assert.equal(await code(worker.request('scm.conflictWrite', { ...w, path: 'a.txt', choices: [], hash: file.hash, stage: true })), 'conflict')
+    await worker.request('scm.conflictWrite', { ...w, path: 'a.txt', choices: ['current'], hash: file.hash, stage: true })
+    status = await worker.request('scm.status', w)
+    assert.deepEqual([status.conflicts, status.staged.map((e) => e.path)], [[], ['a.txt']])
+    assert.equal(readFileSync(join(dir, 'a.txt'), 'utf8'), 'ONE (main)\ntwo\nthree main\nfour\nFIVE (topic)\n')
+    await worker.deactivate()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('a modify/delete conflict is kept by staging it, or removed with deletion: delete', async () => {
+  const dir = conflictedRepo()
+  try {
+    const worker = await mount(dir)
+    let status = await worker.request('scm.status', w)
+    assert.equal(status.conflicts.find((e) => e.path === 'b.txt')?.conflict, 'UD')
+    assert.equal((await worker.request('scm.conflictRead', { ...w, path: 'b.txt' })).blocks.length, 0)
+    status = await worker.request('scm.stage', { ...w, paths: ['b.txt'], deletion: 'delete' })
+    assert.equal(existsSync(join(dir, 'b.txt')), false)
+    assert.equal(status.conflicts.some((e) => e.path === 'b.txt'), false)
+    await assert.rejects(worker.request('scm.conflictRead', { ...w, path: '../outside' }))
+    await worker.deactivate()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

@@ -116,7 +116,7 @@ const stub = (path) => JSON.stringify({ v: 1, workspaceId: 'w1', hash: HASH, pat
   await t.open(stub(null))
   check(t.d.querySelector('#f0 .note.err').textContent === 'git exploded', 'a failing file diff shows its error, not a blank')
   await t.open('not json')
-  check(t.d.querySelector('.note.err').textContent.includes('not a commit or pull request stub'), 'a bad stub is explained')
+  check(t.d.querySelector('.note.err').textContent.includes('not a commit, pull request or conflict stub'), 'a bad stub is explained')
   await t.open(JSON.stringify({ v: 1, workspaceId: 'w1', hash: '--output=x', path: null }))
   check(t.d.querySelector('.note.err') !== null, 'a stub with an unsafe hash is refused')
 }
@@ -509,6 +509,87 @@ const stub = (path) => JSON.stringify({ v: 1, workspaceId: 'w1', hash: HASH, pat
   check(t.d.querySelector('.note.err') !== null, 'a pull request stub with a bad number is refused')
   await t.open(JSON.stringify({ v: 1, workspaceId: 'w1', kind: 'pr', number: '7; rm' }))
   check(t.d.querySelector('.note.err') !== null, 'and so is a non-numeric one')
+}
+
+// ---- conflict editor: VS Code's inline CodeLens view and its merge editor ----
+{
+  const lines = ['top', '<<<<<<< HEAD', 'const price = 10', '=======', 'const price = 12', '>>>>>>> feature/payments', 'bottom']
+  const block = { start: 1, end: 5, splitter: 3, ancestor: null, currentLabel: 'HEAD', incomingLabel: 'feature/payments', current: ['const price = 10'], base: [], incoming: ['const price = 12'] }
+  let file = { path: 'src/price.ts', conflict: 'UU', hash: 'h1', lines, blocks: [block] }
+  const t = mount({ extra: {
+    'scm.conflictRead': () => file,
+    'scm.conflictApply': (i) => { const was = file; file = { ...file, hash: 'h2', lines: ['top', i.side === 'incoming' ? 'const price = 12' : 'const price = 10', 'bottom'], blocks: [] }; return { ...file, undo: 'TEXT@' + was.hash } },
+    'scm.conflictRestore': (i) => { const was = file; file = i.text === 'TEXT@h1' ? { ...file, hash: 'h1', lines, blocks: [block] } : { ...file, hash: 'h2', lines: ['top', 'const price = 12', 'bottom'], blocks: [] }; return { ...file, undo: 'TEXT@' + was.hash } },
+    'scm.conflictWrite': () => { file = { ...file, conflict: null, hash: 'h3', lines: ['top', 'const price = 12', 'bottom'], blocks: [] }; return { ...file, undo: 'TEXT@h1' } },
+    'scm.conflictSides': () => ({ current: { hash: 'f8e6d75aaaa', ref: 'refs/heads/main', last: 'c0ffee1aaaa' }, incoming: { hash: '42eb325bbbb', ref: 'refs/heads/feature/payments', last: 'beef123bbbb' } }),
+    'scm.commitDiffOpen': () => ({ opened: true }),
+    'scm.stage': () => ({}), 'scm.open': () => ({ opened: true })
+  } })
+  await t.open(JSON.stringify({ v: 1, workspaceId: 'w1', kind: 'conflict', path: 'src/price.ts' }))
+  const lens = [...t.d.querySelectorAll('.lens button')].map((b) => b.textContent)
+  check(lens.join('|') === 'Accept Current Change|Accept Incoming Change|Accept Both Changes|Compare Changes', 'CodeLens row in VS Code\'s order: ' + lens.join('|'))
+  check(t.d.querySelector('tr.cur-h').textContent.includes('(Current Change)') && t.d.querySelector('tr.inc-h').textContent.includes('(Incoming Change)'), 'header lines tagged as VS Code tags them')
+  check(t.d.querySelector('tr.cur') && t.d.querySelector('tr.inc') && t.d.querySelector('.cx-kind').textContent === 'Conflict: Both Modified', 'current and incoming blocks are coloured; the kind is named')
+  check(t.d.querySelector('.cx-bar .count').textContent === 'Conflict 1 of 1' && t.d.querySelector('[data-cx="prev"]') && t.d.querySelector('[data-cx="next"]'), 'Previous / Next Conflict with a count')
+  const bar = [...t.d.querySelector('.cx-bar').children].map((el) => el.dataset.cx || el.className)
+    .concat([...t.d.querySelector('.cx-bar .end').children].map((el) => el.dataset.cx || el.className))
+  check(bar.join(',') === 'name,dir,cx-kind,end,merge,sep-v,rev,rev,sep-v,count,prev,next', 'bar: only Resolve in Merge Editor, then revisions, then the count and arrows at the end: ' + bar.join(','))
+  check(!t.d.querySelector('.cx-bar [data-cx="acceptAll"], .cx-bar [data-cx="openFile"], .cx-bar [data-cx="stage"]'), 'Accept All, Open File and Mark as Resolved are not in the bar')
+  await t.click('[data-cx="rev"]', 0)
+  await t.click('[data-cx="rev"]', 1)
+  check(t.calls.some(([n, i]) => n === 'scm.commitDiffOpen' && i.hash === 'c0ffee1aaaa' && i.path === 'src/price.ts') && t.calls.some(([n, i]) => n === 'scm.commitDiffOpen' && i.hash === 'beef123bbbb'), 'Open Changes with Previous / Next Revision open the last commit on each side')
+  await t.click('[data-cx="compare"]')
+  check(t.d.querySelector('.cx-cmp') && t.d.querySelector('.cx-cmp').textContent.includes('Current Changes ↔ Incoming Changes') && t.d.querySelector('.cx-cmp td.del') && t.d.querySelector('.cx-cmp td.add'), 'Compare Changes shows the two sides side by side')
+  const firstRow = t.d.querySelector('.cx-cmp tr:not(.colh)')
+  check(firstRow.querySelector('td.del') && firstRow.querySelector('td.add'), 'a changed line sits beside its replacement, on one row')
+
+  // Merge editor: Incoming | Current with a checkbox per conflict, Result below, Complete Merge.
+  await t.click('[data-cx="merge"]')
+  const heads = [...t.d.querySelectorAll('.mx .ph b')].map((b) => b.textContent)
+  check(heads.join('|') === 'Incoming|Current|Result', 'merge editor panes: ' + heads.join('|'))
+  check(t.d.querySelector('[data-cx="nextUnhandled"]').textContent === '1 Conflict Remaining' && t.d.querySelector('tr.unres'), 'an unhandled conflict is counted and marked in the Result')
+  check(!t.d.querySelector('[data-cx="complete"]'), 'Complete Merge stays hidden while a conflict remains')
+  const phs = [...t.d.querySelectorAll('.mx .ph')].map((h) => h.textContent)
+  check(phs[0].includes('42eb325') && phs[0].includes('refs/heads/feature/payments') && phs[1].includes('f8e6d75') && phs[1].includes('refs/heads/main'), 'pane headers show each side\'s commit and ref')
+  check(t.d.querySelector('[data-cx="pickAll"][data-side="incoming"]').title === 'Accept All Incoming' && t.d.querySelector('[data-cx="pickAll"][data-side="current"]').title === 'Accept All Current', 'double-tick Accept All on both panes')
+  await t.click('[data-cx="pickAll"][data-side="current"]')
+  check(t.d.querySelector('.pane.result tr.res-cur') && t.d.querySelector('[data-cx="complete"]'), 'Accept All Current fills the Result; Complete Merge appears at 0 remaining')
+  const key = async (redo) => { t.d.body.dispatchEvent(new t.d.defaultView.KeyboardEvent('keydown', { key: redo ? 'Z' : 'z', metaKey: true, shiftKey: redo, bubbles: true })); await tick(); await tick() }
+  await key(false)
+  check(t.d.querySelector('tr.unres') && !t.d.querySelector('[data-cx="complete"]'), 'Cmd+Z takes the merge editor tick back')
+  await key(true)
+  check(t.d.querySelector('.pane.result tr.res-cur'), 'Cmd+Shift+Z puts it back')
+  await key(false)
+  await t.click('input[data-cx="pick"][data-side="incoming"]')
+  check(t.d.querySelector('.remain.done').textContent === 'No Conflicts Remaining' && t.d.querySelector('.pane.result tr.res-inc').textContent.includes('const price = 12'), 'ticking Accept Incoming puts it in the Result')
+  await t.click('[data-cx="complete"]')
+  check(t.calls.some(([n, i]) => n === 'scm.conflictWrite' && i.choices[0] === 'incoming' && i.stage === true && i.hash === 'h1'), 'Complete Merge writes the choices with the read hash and stages')
+  check(t.d.querySelector('.cx-banner.ok') && t.d.querySelector('.cx-banner.ok').textContent.includes('resolved and staged') && !t.d.querySelector('.mx'), 'after Complete Merge the file shows as resolved')
+
+  // Inline accept sends the block, the side and the hash it was read with.
+  file = { path: 'src/price.ts', conflict: 'UU', hash: 'h1', lines, blocks: [block] }
+  await t.open(JSON.stringify({ v: 1, workspaceId: 'w1', kind: 'conflict', path: 'src/price.ts' }))
+  await t.click('.lens [data-side="incoming"]')
+  check(t.calls.some(([n, i]) => n === 'scm.conflictApply' && i.which === 0 && i.side === 'incoming' && i.hash === 'h1' && i.path === 'src/price.ts'), 'Accept Incoming Change applies that block')
+  check(!t.d.querySelector('.lens') && t.d.querySelector('.cx-banner.ok').textContent.includes('No conflict markers are left') && t.d.querySelector('.cx-bar .count').textContent === 'No conflicts', 'with the last block resolved, it offers Mark as Resolved')
+  const key2 = async (redo) => { t.d.body.dispatchEvent(new t.d.defaultView.KeyboardEvent('keydown', { key: redo ? 'Z' : 'z', ctrlKey: true, shiftKey: redo, bubbles: true })); await tick(); await tick() }
+  await key2(false)
+  check(t.calls.some(([n, i]) => n === 'scm.conflictRestore' && i.text === 'TEXT@h1' && i.hash === 'h2') && t.d.querySelector('.lens'), 'Ctrl+Z writes the text before the accept back, guarded by the current hash')
+  await key2(true)
+  check(t.calls.some(([n, i]) => n === 'scm.conflictRestore' && i.text === 'TEXT@h2' && i.hash === 'h1') && !t.d.querySelector('.lens'), 'Ctrl+Shift+Z redoes the accept')
+  // Undo once more, back to the conflict.
+  await key2(false)
+  await t.click('[data-cx="merge"]')
+  check(t.d.querySelector('.mx'), 'undo brought the conflict back, so the merge editor opens again')
+
+  // Deleted by them, modified by us: the banner's Mark as Resolved asks Keep Our Version or Delete File.
+  file = { path: 'src/price.ts', conflict: 'UD', hash: 'h9', lines: ['kept'], blocks: [] }
+  await t.open(JSON.stringify({ v: 1, workspaceId: 'w1', kind: 'conflict', path: 'src/price.ts' }))
+  await t.click('.cx-banner [data-cx="stage"]')
+  check(t.d.querySelector('.cx-banner').textContent.includes('was deleted by them and modified by us') && t.d.querySelector('[data-cx="deleteYes"]'), 'a delete/modify conflict can still be resolved from the editor')
+
+  await t.open(JSON.stringify({ v: 1, workspaceId: 'w1', kind: 'conflict', path: '../etc/passwd' }))
+  check(t.d.querySelector('.note.err') !== null, 'a conflict stub with a path outside the repo is refused')
 }
 
 console.log(errors.length ? errors.join('\n') : 'editor smoke OK')
