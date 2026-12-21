@@ -112,9 +112,13 @@
   /* The panel is a column: the top group takes only the space its content needs (shrinking when the
      lower pane grows), and the docked lower pane fills the rest or the user's dragged height. */
   #app { display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
-  #top { flex: 0 1 auto; min-height: 64px; overflow-y: auto; }
-  #bottom { flex: 1 0 var(--bottom-h, 400px); min-height: 96px; max-height: calc(100vh - 64px);
+  #top { flex: 1 1 auto; min-height: 64px; overflow-y: auto; }
+  /* Without Commits open nothing in the lower pane can fill extra space, so it sizes to its content and the
+     dragged height only caps it; Commits open gives it the dragged height and lets it take what Changes leaves. */
+  #bottom { flex: 0 1 auto; min-height: 0; max-height: min(var(--bottom-h, 400px), calc(100vh - 64px));
             display: flex; flex-direction: column; overflow-y: auto; border-top: 1px solid var(--line); }
+  #app.commits-open #top { flex: 0 1 auto; }
+  #app.commits-open #bottom { flex: 1 0 var(--bottom-h, 400px); min-height: 96px; max-height: calc(100vh - 64px); }
   #app.bottom-collapsed #top { flex: 1 1 auto; }
   #app.bottom-collapsed #bottom { flex: 0 0 auto; min-height: 0; max-height: none; }
   #bottomSash { height: 6px; margin: -3px 0; position: relative; z-index: 10; flex: none; cursor: row-resize; outline: none; }
@@ -623,7 +627,7 @@ const state = {
 const EXPLORE_REQUEST = { branches: 'scm.exploreBranches', remotes: 'scm.exploreRemotes', tags: 'scm.exploreTags', contributors: 'scm.exploreContributors' }
 const WORKTREE_TTL = 15000
 const PR_TTL = 60000 // GitHub is asked about pull requests at most once a minute, plus after any action
-const TOP_MIN = 64, BOTTOM_MIN = 96, DEFAULT_BOTTOM_H = 400
+const TOP_MIN = 64, BOTTOM_MIN = 96, DEFAULT_BOTTOM_H = 400, SASH_DRAG_THRESHOLD = 4
 const BOTTOM_SECTIONS = ['commits', 'stashes', 'prs', 'graph', 'explorer']
 function maxBottomHeight() {
   const appH = ($('app') && $('app').clientHeight) || window.innerHeight || 768
@@ -853,6 +857,7 @@ function render() {
   for (const id of ['repos', 'prbar', 'changes', 'stashes', 'prs', 'graph', 'commits', 'explorer', 'bottom', 'bottomSash']) $(id).classList.toggle('hidden', !hasRepo)
   const anyBottomOpen = BOTTOM_SECTIONS.some((k) => !state.collapsed[k])
   $('app').classList.toggle('bottom-collapsed', !anyBottomOpen)
+  $('app').classList.toggle('commits-open', !state.collapsed.commits)
   $('app').style.setProperty('--bottom-h', clampBottomHeight(state.bottomHeight) + 'px')
   if (!state.loaded) { setHTML($('notices'), skPanel()); return }
   if (!state.ws || !s) {
@@ -1442,16 +1447,38 @@ function renderCommits() {
   const fetched = statusNodesHTML(h)
   setHTML(list, avatarBanner() + fetched + rows.map((r) => commitRowHTML(r, h)).join('') + (state.historyLoading ? skRows(2, 12) : ''))
   list.scrollTop = top
+  scheduleCommitsFill()
+}
+
+function loadMoreHistory() {
+  state.historyLoading = true; state.historyLimit += PAGE; render()
+  loadHistory().finally(() => { state.historyLoading = false; render() })
 }
 
 /** Scrolling near the bottom fetches the next page, so history reads as one endless list. */
 function onCommitsScroll(e) {
   const list = e.target, h = state.history
   if (!h || !h.hasMore || state.historyLoading) return
-  if (list.scrollHeight - list.scrollTop - list.clientHeight < 80) {
-    state.historyLoading = true; state.historyLimit += PAGE; render()
-    loadHistory().finally(() => { state.historyLoading = false; render() })
-  }
+  if (list.scrollHeight - list.scrollTop - list.clientHeight < 80) loadMoreHistory()
+}
+
+/** A list tall enough to show every loaded row has no scrollbar, so scrolling can never ask for more:
+    keep loading pages until it overflows. Skipped while hidden (both heights are 0) and when the last
+    page added nothing, so a backend that keeps saying hasMore cannot loop. */
+let commitsFillQueued = false, commitsFillCount = -1
+function scheduleCommitsFill() {
+  if (commitsFillQueued) return
+  commitsFillQueued = true
+  setTimeout(() => { commitsFillQueued = false; fillCommitList() }, 0)
+}
+function fillCommitList() {
+  const list = $('commitList'), h = state.history
+  if (!list || state.collapsed.commits || !h || !h.hasMore || state.historyLoading) return
+  if (list.clientHeight === 0) return
+  if (list.scrollHeight > list.clientHeight) { commitsFillCount = -1; return }
+  if (h.items.length === commitsFillCount) return
+  commitsFillCount = h.items.length
+  loadMoreHistory()
 }
 
 async function copyText(text, label) {
@@ -2747,19 +2774,32 @@ document.addEventListener('mousedown', (e) => {
   const sash = e.target.closest('#bottomSash')
   if (!sash || $('app').classList.contains('bottom-collapsed')) return
   e.preventDefault()
+  // The pane's rendered height can differ from the height the person set: it stretches into space a short
+  // Changes list leaves, and sizes to its content without Commits open. Growing starts from the larger of the
+  // two so the sash follows the pointer at once; shrinking starts from the smaller, so a stretched height is
+  // never saved unless the person actually drags past it.
   const rect = $('bottom').getBoundingClientRect()
+  const rendered = rect.height > 0 ? rect.height : state.bottomHeight
+  const basis = state.bottomHeight
   const startY = e.clientY
-  const startHeight = rect.height > 0 ? rect.height : state.bottomHeight
+  let moved = false
   const prevCursor = document.body.style.cursor, prevSelect = document.body.style.userSelect
   sash.classList.add('dragging')
   document.body.style.cursor = 'row-resize'
   document.body.style.userSelect = 'none'
-  const move = (ev) => { applyBottomHeight(startHeight + (startY - ev.clientY)) }
+  const move = (ev) => {
+    const dy = startY - ev.clientY
+    if (!moved && Math.abs(dy) < SASH_DRAG_THRESHOLD) return // a click or a jitter, not a resize
+    moved = true
+    applyBottomHeight(dy > 0 ? Math.max(rendered, basis) + dy : Math.min(rendered, basis) + dy)
+  }
   const up = () => {
     document.removeEventListener('mousemove', move); document.removeEventListener('mouseup', up); window.removeEventListener('blur', up)
     sash.classList.remove('dragging')
     document.body.style.cursor = prevCursor; document.body.style.userSelect = prevSelect
+    if (!moved) return
     orca.storage.set('bottomHeight', state.bottomHeight).catch(() => {})
+    scheduleCommitsFill()
   }
   document.addEventListener('mousemove', move); document.addEventListener('mouseup', up); window.addEventListener('blur', up)
 })
@@ -2780,6 +2820,7 @@ $('bottomSash').addEventListener('keydown', (e) => {
 })
 window.addEventListener('resize', () => {
   if (!$('app').classList.contains('bottom-collapsed')) $('app').style.setProperty('--bottom-h', clampBottomHeight(state.bottomHeight) + 'px')
+  scheduleCommitsFill()
 })
 
 /* ---------- start ---------- */
@@ -2803,9 +2844,12 @@ async function start() {
   Promise.resolve(orca.storage.get('viewTree')).then((saved) => {
     if (typeof saved === 'boolean') { state.viewTree = saved; render() }
   }).catch(() => {})
-  Promise.all([Promise.resolve(orca.storage.get('bottomHeight')), Promise.resolve(orca.storage.get('commitsHeight'))]).then(([savedBottom, savedCommits]) => {
-    if (typeof savedBottom === 'number') { applyBottomHeight(savedBottom); render() }
-    else if (typeof savedCommits === 'number') { applyBottomHeight(savedCommits + 144); render() }
+  // Read separately, so a failure reading the legacy key can never throw away a saved bottomHeight.
+  const readNumber = (key) => Promise.resolve().then(() => orca.storage.get(key)).then((v) => (typeof v === 'number' ? v : null), () => null)
+  readNumber('bottomHeight').then(async (savedBottom) => {
+    if (savedBottom !== null) { applyBottomHeight(savedBottom); render(); return }
+    const savedCommits = await readNumber('commitsHeight')
+    if (savedCommits !== null) { applyBottomHeight(savedCommits + 144); render() }
   }).catch(() => {})
   await refresh()
   if (state.ws) {

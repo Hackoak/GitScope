@@ -1154,6 +1154,52 @@ check(called('scm.commit', (i) => i.message === 'hello'), 'commit request')
   sash.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'ArrowDown', shiftKey: true, bubbles: true }))
   check(readH() === 376, `Shift+ArrowDown shrinks --bottom-h by 48px (got ${readH()})`)
 
+  // jsdom lays nothing out, so stub the rendered height to model a pane stretched into space Changes left.
+  const saves = () => calls.filter(([n, i]) => n === 'storage.set' && i.key === 'bottomHeight').length
+  const realRect = bottom.getBoundingClientRect
+  const drag = (from, to) => {
+    sash.dispatchEvent(new w.MouseEvent('mousedown', { bubbles: true, clientY: from }))
+    d.dispatchEvent(new w.MouseEvent('mousemove', { bubbles: true, clientY: to }))
+    d.dispatchEvent(new w.MouseEvent('mouseup', { bubbles: true, clientY: to }))
+  }
+  bottom.getBoundingClientRect = () => ({ top: 0, bottom: 500, left: 0, right: 300, width: 300, height: 500 })
+  const savesBefore = saves()
+  drag(400, 398); await tick()
+  check(readH() === 376 && saves() === savesBefore, `a 2px nudge on a stretched pane changes and saves nothing (got ${readH()}, ${saves() - savesBefore} saves)`)
+  drag(400, 300); await tick()
+  check(readH() === 600, `dragging a stretched pane up 100px grows it from its rendered 500px (got ${readH()})`)
+  bottom.getBoundingClientRect = () => ({ top: 0, bottom: 700, left: 0, right: 300, width: 300, height: 700 })
+  drag(300, 350); await tick()
+  check(readH() === 550, `dragging down shrinks from the set height, not the stretched one (got ${readH()})`)
+  bottom.getBoundingClientRect = realRect
+
+  // The lower pane fills spare space only while Commits is open; otherwise it sizes to its content.
+  check(app.classList.contains('commits-open'), 'commits-open is set while Commits is open')
+
+  // A commit list tall enough to show every loaded row cannot scroll, so it must load the next page itself.
+  {
+    const list = d.getElementById('commitList')
+    const realHistory = handlers['scm.history']
+    handlers['scm.history'] = (i) => ({ ...realHistory(i), hasMore: true })
+    const historyCalls = () => calls.filter(([n]) => n === 'scm.history').length
+    await click('[data-act="reloadHistory"]'); await tick(); await tick()
+    const size = (client, scroll) => { Object.defineProperty(list, 'clientHeight', { configurable: true, get: () => client }); Object.defineProperty(list, 'scrollHeight', { configurable: true, get: () => scroll }) }
+    size(0, 0)
+    let before = historyCalls()
+    w.dispatchEvent(new w.Event('resize')); await tick(); await tick()
+    check(historyCalls() === before, 'a hidden commit list (0px tall) never loads more')
+    size(1200, 300)
+    before = historyCalls()
+    w.dispatchEvent(new w.Event('resize')); await tick(); await tick(); await tick()
+    check(historyCalls() > before, 'a commit list with no overflow loads the next page')
+    check(calls.filter(([n]) => n === 'scm.history').slice(-1)[0][1].limit > 50, 'the fill request asks for more than the first page')
+    before = historyCalls()
+    w.dispatchEvent(new w.Event('resize')); await tick(); await tick(); await tick()
+    check(historyCalls() === before, 'a page that adds no rows stops the fill, so it cannot loop')
+    delete list.clientHeight; delete list.scrollHeight
+    handlers['scm.history'] = realHistory
+  }
+
   // Collapsing every lower section switches #app to bottom-collapsed so #top reclaims all space.
   if (!d.getElementById('commitsBody')?.classList.contains('hidden')) await click('[data-act="toggle"][data-key="commits"]')
   if (d.querySelector('#stashes .stashrow, #stashes .quiet')) await click('[data-act="toggle"][data-key="stashes"]')
