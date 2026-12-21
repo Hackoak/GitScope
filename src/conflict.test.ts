@@ -353,6 +353,11 @@ test('a modify/delete conflict is kept by staging it, or removed with deletion: 
     let status = await worker.request('scm.status', w)
     assert.equal(status.conflicts.find((e) => e.path === 'b.txt')?.conflict, 'UD')
     assert.equal((await worker.request('scm.conflictRead', { ...w, path: 'b.txt' })).blocks.length, 0)
+    // Delete File never widens: a pattern is a literal name, and only modify/delete conflicts can be deleted.
+    await assert.rejects(worker.request('scm.stage', { ...w, paths: ['*'], deletion: 'delete' }))
+    await assert.rejects(worker.request('scm.stage', { ...w, paths: [':(glob)**'], deletion: 'delete' }))
+    await assert.rejects(worker.request('scm.stage', { ...w, paths: ['a.txt'], deletion: 'delete' }))
+    assert.equal(existsSync(join(dir, 'a.txt')), true)
     status = await worker.request('scm.stage', { ...w, paths: ['b.txt'], deletion: 'delete' })
     assert.equal(existsSync(join(dir, 'b.txt')), false)
     assert.equal(status.conflicts.some((e) => e.path === 'b.txt'), false)

@@ -81,6 +81,9 @@ function git(
           ...process.env,
           GIT_TERMINAL_PROMPT: '0',
           GIT_OPTIONAL_LOCKS: '0',
+          // Paths from the panel are file names, never patterns: `*` or `:(glob)…` must not widen a rm, checkout or add.
+          // Not for stash, which takes no paths here and relies on pathspec matching inside (`push -u` misses untracked files).
+          ...(args[0] === 'stash' ? {} : { GIT_LITERAL_PATHSPECS: '1' }),
           LC_ALL: 'C',
           ...extraEnv
         }
@@ -393,7 +396,14 @@ export default function activate(orca: OrcaWorkerApi): void {
     assertSafePaths(paths)
     return mutate(workspaceId, async (cwd) => {
       // VS Code's "Delete File" answer to a modify/delete conflict.
-      if (deletion === 'delete') { await git(cwd, ['rm', '-f', '-q', '--', ...paths]); return }
+      if (deletion === 'delete') {
+        // Only ever for a file one side deleted: anything else is refused before git rm runs.
+        for (const p of paths) {
+          if (!['DU', 'UD'].includes((await conflictCode(cwd, p)) ?? '')) throw coded('invalid_params', `${p} is not a modify/delete conflict.`)
+        }
+        await git(cwd, ['rm', '-f', '-q', '--', ...paths])
+        return
+      }
       // Staging a conflicted file marks it resolved; with the markers still in it, that would commit them.
       const marked = force ? [] : await filesWithMarkers(cwd, paths)
       if (marked.length) {
