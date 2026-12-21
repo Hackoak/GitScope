@@ -592,5 +592,78 @@ const stub = (path) => JSON.stringify({ v: 1, workspaceId: 'w1', hash: HASH, pat
   check(t.d.querySelector('.note.err') !== null, 'a conflict stub with a path outside the repo is refused')
 }
 
+// ---- merge editor: VS Code's conflict actions, Reset Result, Compare With Base, Show Base, Open Base File ----
+{
+  const lines = ['top', '<<<<<<< HEAD', 'const price = 10', '=======', 'const price = 12', '>>>>>>> feature/payments', 'bottom']
+  const block = { start: 1, end: 5, splitter: 3, ancestor: null, currentLabel: 'HEAD', incomingLabel: 'feature/payments', current: ['const price = 10'], base: [], incoming: ['const price = 12'] }
+  let bases = [['const price = 11']]
+  const t = mount({ extra: {
+    'scm.conflictRead': () => ({ path: 'src/price.ts', conflict: 'UU', hash: 'h1', lines, blocks: [block], bases }),
+    'scm.conflictSides': () => ({ current: null, incoming: null }),
+    'scm.conflictWrite': () => ({ path: 'src/price.ts', conflict: null, hash: 'h3', lines: ['top', 'const price = 11', 'bottom'], blocks: [], bases: [], undo: 'x' }),
+    'scm.conflictBaseDiff': (i) => ({ text: `diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-const price = 11\n+const price = ${i.side === 'incoming' ? 12 : 10}\n`, truncated: false, noBase: false }),
+    'scm.conflictBase': () => ({ text: 'top\nconst price = 11\nbottom\n' }),
+    'scm.conflictOpen': () => ({ opened: true }),
+    'scm.conflictApply': () => ({ path: 'src/price.ts', conflict: 'UU', hash: 'h2', lines: ['top', 'bottom'], blocks: [], bases: [], undo: 'x' })
+  } })
+  const key = async (redo) => { t.d.body.dispatchEvent(new t.d.defaultView.KeyboardEvent('keydown', { key: 'z', metaKey: true, shiftKey: redo, bubbles: true })); await tick(); await tick() }
+  const result = () => t.d.querySelector('.pane.result').textContent
+  await t.open(JSON.stringify({ v: 1, workspaceId: 'w1', kind: 'conflict', path: 'src/price.ts', merge: true }))
+  check(t.d.querySelector('.pane.result tr.unres') && result().includes('const price = 11'), 'an unhandled conflict shows the common ancestor in the Result, as VS Code does')
+  const incLens = t.d.querySelector('#minc-b0').textContent
+  check(incLens.includes('Accept Incoming') && incLens.includes('Accept Combination (Incoming First)') && incLens.includes('Ignore'), 'input actions: Accept, Accept Combination (X First), Ignore: ' + incLens)
+
+  await t.click('[data-cx="ignore"][data-side="incoming"]')
+  check(result().includes('No Changes Accepted') && t.d.querySelector('[data-cx="complete"]') && t.d.querySelector('.pane.result tr.res-base'), 'Ignore with nothing taken leaves the base, handled: No Changes Accepted, Complete Merge shows')
+  await key(false)
+  check(t.d.querySelector('.pane.result tr.unres') && !t.d.querySelector('[data-cx="complete"]'), 'Cmd+Z takes Ignore back')
+
+  await t.click('[data-cx="combine"][data-side="incoming"]')
+  const rows = [...t.d.querySelectorAll('.pane.result tr.mrow td.code')].map((c) => c.textContent)
+  check(rows.join('|') === 'top|const price = 12|const price = 10|bottom', 'Accept Combination (Incoming First) puts incoming then current: ' + rows.join('|'))
+  check(result().includes('Remove Incoming') && result().includes('Remove Current') && result().includes('Reset to base'), 'Result actions: Remove each side, Reset to base')
+  await t.click('[data-cx="remove"][data-side="current"]')
+  check(!result().includes('const price = 10') && result().includes('const price = 12'), 'Remove Current drops it from the Result')
+  await t.click('[data-cx="resetResult"]')
+  check(t.d.querySelector('[data-cx="nextUnhandled"]').textContent === '1 Conflict Remaining' && t.d.querySelector('.pane.result tr.unres'), 'Reset Result puts every conflict back')
+  await t.click('[data-cx="combine"][data-side="current"]'); await t.click('[data-cx="resetBase"]')
+  await t.click('[data-cx="complete"]')
+  check(t.calls.some(([n, i]) => n === 'scm.conflictWrite' && i.choices[0] === 'base'), 'Reset to base completes as the ancestor')
+
+  await t.open(JSON.stringify({ v: 1, workspaceId: 'w1', kind: 'conflict', path: 'src/price.ts', merge: true }))
+  await t.click('[data-cx="cmpBase"][data-side="incoming"]')
+  check(t.calls.some(([n, i]) => n === 'scm.conflictBaseDiff' && i.side === 'incoming') && t.d.querySelector('.pane tr.del-l') && t.d.querySelector('.pane tr.add-l').textContent.includes('const price = 12'), 'Compare With Base shows what Incoming changed since the ancestor')
+  await t.click('[data-cx="cmpBase"][data-side="incoming"]')
+  check(t.d.querySelector('#minc-b0'), 'and toggles back to the side')
+
+  await t.click('[data-cx="more"]')
+  await t.click('#cmenu [data-cxm="base:top"]')
+  check(t.d.querySelector('.mx.base-top .pane.base') && t.d.querySelector('.pane.base').textContent.includes('const price = 11') && t.calls.some(([n, k, v]) => n === 'storage.set' && k === 'mergeBaseView' && v === 'top'), 'Show Base Top adds the ancestor pane and remembers it')
+  await t.click('[data-cx="more"]'); await t.click('#cmenu [data-cxm="base:center"]')
+  const order = [...t.d.querySelectorAll('.mx .pane .ph b')].map((b) => b.textContent).join('|')
+  check(order === 'Incoming|Base|Current|Result', 'Show Base Center puts it between the sides: ' + order)
+  await t.click('[data-cx="more"]'); await t.click('#cmenu [data-cxm="base:off"]')
+  await t.click('[data-cx="more"]'); await t.click('#cmenu [data-cxm="openBase"]')
+  check(t.calls.some(([n, i]) => n === 'scm.conflictOpen' && i.base === true && i.path === 'src/price.ts'), 'Open Base File opens the ancestor in its own tab')
+  await t.click('[data-cx="more"]'); await t.click('#cmenu [data-cxm="combineAll"]')
+  check(result().includes('const price = 12') && result().includes('const price = 10') && t.d.querySelector('[data-cx="complete"]'), 'Accept All Combination')
+
+  // Unknown ancestor (hand-edited, or merged differently): the actions that need it are off, never a silent delete.
+  bases = [null]
+  await t.open(JSON.stringify({ v: 1, workspaceId: 'w1', kind: 'conflict', path: 'src/price.ts', merge: true }))
+  check(t.d.querySelector('[data-cx="ignore"][data-side="incoming"]').disabled && t.d.querySelector('.pane.result tr.unres').textContent.includes('not handled yet'), 'no known base: Ignore is off and the Result says it is unhandled')
+  await t.click('input[data-cx="pick"][data-side="incoming"]')
+  check(t.d.querySelector('[data-cx="resetBase"]').disabled, 'and Reset to base is off')
+
+  // Open Base File's tab: the ancestor, read-only.
+  await t.open(JSON.stringify({ v: 1, workspaceId: 'w1', kind: 'conflict', path: 'src/price.ts', base: true }))
+  check(t.d.querySelector('.cx-bar').textContent.includes('Base · read-only') && t.d.querySelector('table.cx').textContent.includes('const price = 11') && !t.d.querySelector('.lens, input'), 'the base tab shows the ancestor with no actions')
+
+  // The inline bar stays as it is: no ⋯ there.
+  bases = [['const price = 11']]
+  await t.open(JSON.stringify({ v: 1, workspaceId: 'w1', kind: 'conflict', path: 'src/price.ts' }))
+  check(!t.d.querySelector('.cx-bar [data-cx="more"]'), 'the inline bar has no ⋯ menu')
+}
+
 console.log(errors.length ? errors.join('\n') : 'editor smoke OK')
 process.exit(errors.length ? 1 : 0)

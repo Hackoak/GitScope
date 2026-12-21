@@ -216,6 +216,21 @@ check(called('scm.discard'), 'discard on second press')
   check(['Open Conflicts', 'Resolve in Merge Editor', 'Open File', 'Stage Changes', 'Accept All Current', 'Accept All Incoming'].every((t) => mt.includes(t)), 'conflict row menu matches VS Code: ' + mt.replace(/\s+/g, ' '))
   await click('#menu [data-menu="acceptAllFiles"][data-side="incoming"]'); await tick()
   check(called('scm.conflictAcceptFiles', (i) => i.side === 'incoming' && i.paths[0] === 'c.txt') && !called('scm.resolve'), 'Accept All Incoming edits the blocks (no git checkout --theirs)')
+  d.querySelector(rowSel).dispatchEvent(new w.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 10, clientY: 10 })); await tick()
+  await click('#menu [data-menu="acceptAllFiles"][data-side="both"]'); await tick()
+  check(called('scm.conflictAcceptFiles', (i) => i.side === 'both' && i.paths[0] === 'c.txt'), 'Accept All Both takes both sides of every block')
+
+  // Settings (••• › Settings): VS Code's git.openDiffOnClick flips the row click and the inline button.
+  await click('[data-act="repoMenu"]'); await click('#menu [data-sub="Settings"]')
+  check(d.getElementById('menu').textContent.includes('Open Changes on Click') && d.getElementById('menu').textContent.includes('Go to Next Conflict After Accepting'), 'Settings lists the two VS Code settings')
+  await click('#menu [data-menu="toggleSetting"][data-key="openDiffOnClick"]'); await tick()
+  const flipped = d.querySelector(rowSel), changeRow = d.querySelector('.row.file[data-section="changes"]')
+  check(flipped.dataset.act === 'openFile' && flipped.querySelector('[data-act="openConflict"]') && (!changeRow || (changeRow.dataset.act === 'openFile' && changeRow.querySelector('[data-act="openDiffTab"]'))), 'off: clicking a row opens the file; the inline button opens the changes')
+  check(called('storage.set', (i) => i.key === 'openDiffOnClick' && i.value === false), 'the choice is saved')
+  await click('[data-act="repoMenu"]'); await click('#menu [data-sub="Settings"]'); await click('#menu [data-menu="toggleSetting"][data-key="openDiffOnClick"]'); await tick()
+  check(d.querySelector(rowSel).dataset.act === 'openConflict', 'on again: the row opens the conflict editor')
+  await click('[data-act="repoMenu"]'); await click('#menu [data-sub="Settings"]'); await click('#menu [data-menu="toggleSetting"][data-key="autoNext"]'); await tick()
+  check(called('storage.set', (i) => i.key === 'conflictAutoNext' && i.value === true), 'Go to Next Conflict After Accepting is saved where the conflict editor reads it')
 }
 
 // ---- menus ----
@@ -452,6 +467,8 @@ await click('[data-menu="cHash"]')
 check(called('scm.copy', (i) => i.text === H('a')) && text().includes('Commit hash copied'), 'copy commit hash')
 await rightClick(row); await click('#menu [data-sub="Copy As"]'); await click('[data-menu="cMessage"]')
 check(called('scm.copy', (i) => i.text.startsWith('Top <b>commit</b>')), 'copy commit message')
+await rightClick(row); await click('[data-menu="ccMergeBase"]')
+check(called('scm.compareMergeBase', (i) => i.hash === row.dataset.hash), 'Compare with Merge Base on a commit')
 await rightClick(row); await click('[data-menu="cRemote"]')
 check(called('openExternal') && calls.filter(([n]) => n === 'openExternal').at(-1)[1].includes('github.com/acme/app/commit'), 'open commit in browser')
 

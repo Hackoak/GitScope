@@ -37,6 +37,8 @@ declare module 'orca' {
     hash: string
     lines: string[]
     blocks: ScmConflictBlock[]
+    /** Each block's common-ancestor lines (from git's stage 1), or null where they could not be worked out. */
+    bases: (string[] | null)[]
     /** Why there is no text to show: a binary or very large file, or one side deleted it. */
     unreadable?: 'binary' | 'large' | 'missing'
   }
@@ -611,7 +613,7 @@ declare module 'orca' {
     'scm.conflictSides': { input: { workspaceId: string; path: string }; output: { current: ScmConflictSide | null; incoming: ScmConflictSide | null } }
     /** The merge editor's Complete Merge: one choice per block (null keeps its markers), then optionally staged. */
     'scm.conflictWrite': {
-      input: { workspaceId: string; path: string; choices: ('current' | 'incoming' | 'both' | 'both-incoming' | null)[]; hash: string; stage?: boolean }
+      input: { workspaceId: string; path: string; choices: ('current' | 'incoming' | 'both' | 'both-incoming' | 'base' | null)[]; hash: string; stage?: boolean }
       output: ScmConflictEdit
     }
     /** Accept All Current / Incoming on whole files, from the Merge Changes list. Files without markers are left alone. */
@@ -620,7 +622,13 @@ declare module 'orca' {
       output: ScmStatus
     }
     /** Opens a conflicted file in the conflict editor; `merge` opens the three-way merge editor instead. */
-    'scm.conflictOpen': { input: { workspaceId: string; path: string; merge?: boolean }; output: { opened: true } }
+    'scm.conflictOpen': { input: { workspaceId: string; path: string; merge?: boolean; base?: boolean }; output: { opened: true } }
+    /** The common ancestor's text, for Show Base and Open Base File; null with why when there is none to show. */
+    'scm.conflictBase': { input: { workspaceId: string; path: string }; output: { text: string | null; reason?: 'resolved' | 'added' | 'unreadable' } }
+    /** Compare Input With Base: one side's changes since the common ancestor, as a patch. */
+    'scm.conflictBaseDiff': { input: { workspaceId: string; path: string; side: 'current' | 'incoming' }; output: { text: string; truncated: boolean; noBase: boolean } }
+    /** VS Code's Compare with Merge Base on a commit: the current branch's base branch against that commit. */
+    'scm.compareMergeBase': { input: { workspaceId: string; hash: string }; output: { opened: boolean; base: string; message?: string } }
     'scm.unstage': { input: { workspaceId: string; paths: string[] }; output: ScmStatus }
     /** Throws away working-tree changes; untracked files are deleted. */
     'scm.discard': { input: { workspaceId: string; paths: string[] }; output: ScmStatus }

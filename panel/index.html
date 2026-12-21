@@ -598,6 +598,8 @@ const state = {
   expanded: {}, commitFiles: {}, info: null,
   // Worktrees of this repository (refreshed at most every WORKTREE_TTL ms) and the changes list's view mode.
   worktrees: [], wtAt: 0, viewTree: false, treeCollapsed: {},
+  // VS Code's git.openDiffOnClick and merge-conflict.autoNavigateNextConflict.enabled, with their defaults.
+  openDiffOnClick: true, autoNext: false,
   // Explorer: which tab is showing, what each tab last loaded (null = not yet), and which remotes are open.
   explorerTab: 'branches', explorerData: { branches: null, remotes: null, tags: null, contributors: null },
   explorerLoading: false, remoteOpen: {},
@@ -1131,14 +1133,17 @@ function fileRow(section, e, depth) {
   // The row itself opens Orca's diff tab; this extra button keeps the inline hunk view for staging single hunks.
   const conflict = section === 'conflicts'
   // A conflicted file has no hunks to stage (git shows it as a combined diff); its markers are edited in the file.
-  let acts = btn('open', 'Open file', 'openFile', attrs) + (conflict ? '' : btn('diff', 'Hunks', 'toggleDiff', attrs))
+  const changesAct = conflict ? 'openConflict' : 'openDiffTab'
+  // git.openDiffOnClick: clicking opens the changes and the inline button opens the file, or the other way round.
+  let acts = (state.openDiffOnClick ? btn('open', 'Open file', 'openFile', attrs) : btn('diff', conflict ? 'Open conflicts' : 'Open changes', changesAct, attrs)) +
+    (conflict ? '' : btn('diff', 'Hunks', 'toggleDiff', attrs))
   if (section === 'staged') acts += btn('minus', 'Unstage', 'unstage', attrs)
   else if (section === 'changes') acts += btn('discard', armed ? 'Click again' : 'Discard', 'discard', attrs, armed ? 'danger' : '') + btn('plus', 'Stage', 'stage', attrs)
   else acts += btn('plus', 'Stage Changes', 'stage', attrs)
   // In the tree the folder is already shown above the file, so the row drops its path and indents instead.
   const indent = tree ? ` style="padding-left:${treePad(depth) + TREE_STEP}px"` : ''
   const tip = conflict && e.conflict ? `${e.path} • Conflict: ${CONFLICT_KIND[e.conflict] || e.conflict}` : e.path
-  let h = `<div class="row file ${e.letter === 'D' ? 'deleted' : ''} ${armed ? 'pending' : ''}" data-act="${conflict ? 'openConflict' : 'openDiffTab'}" ${attrs}${indent} title="${esc(tip)}">` +
+  let h = `<div class="row file ${e.letter === 'D' ? 'deleted' : ''} ${armed ? 'pending' : ''}" data-act="${state.openDiffOnClick ? changesAct : 'openFile'}" ${attrs}${indent} title="${esc(tip)}">` +
     `<span class="ficon">${icon('file')}</span><span class="fname">${esc(baseName(e.path))}</span><span class="fdir">${tree ? '' : esc(dirName(e.path))}</span>` +
     `<span class="acts">${acts}</span>${statHTML(e)}<span class="letter" style="color:${LETTER_COLOR[e.letter] || 'inherit'}">${esc(e.letter)}</span></div>`
   if (e.from) h += `<div class="quiet" style="padding-left:50px">renamed from ${esc(e.from)}</div>`
@@ -1851,6 +1856,8 @@ function drawRepoMenu(key) {
       mi('Drop Stash…', 'stashPick', 'data-do="drop"', !state.stashes.length) + mi('Drop All Stashes…', 'stashDropAll', '', !state.stashes.length) + '<div class="msep"></div>' +
       mi('View Stash…', 'stashPick', 'data-do="view"', !state.stashes.length),
     Tags: mi('Create Tag…', 'createTag') + mi('Delete Tag…', 'deleteTag') + mi('Delete Remote Tag…', 'deleteRemoteTag') + '<div class="msep"></div>' + mi('Push Tags', 'pushTags'),
+    Settings: mi('Open Changes on Click', 'toggleSetting', 'data-key="openDiffOnClick"', false, '', state.openDiffOnClick ? 'check' : '') +
+      mi('Go to Next Conflict After Accepting', 'toggleSetting', 'data-key="autoNext"', false, '', state.autoNext ? 'check' : ''),
     Worktrees: mi('Create Worktree…', 'createWorktree') +
       (others.length ? '<div class="msep"></div>' + others.map((w) => mi(esc(w.branch || w.name), 'openWt', `data-ws="${esc(w.workspaceId || '')}"`, !w.workspaceId, 'Open')).join('') : '') +
       (others.some((w) => !w.isMain) ? '<div class="msep"></div>' + mi('Delete Worktree…', 'deleteWorktree') : '')
@@ -1858,7 +1865,7 @@ function drawRepoMenu(key) {
   const html = key
     ? `<button class="mi" data-menu="sub" data-sub="">${icon('chevR', 'flip')}<b>${esc(key)}</b></button><div class="msep"></div>${SUB[key]}`
     : mi('Pull', 'pull', '', false, '', 'down') + mi('Push', 'push', '', false, '', 'up') + mi('Clone…', 'cloneRepo', '', false, '', 'copy') + mi('Checkout to…', 'checkoutTo', '', false, '', 'branch') + mi('Fetch', 'fetch', '', false, '', 'refresh') + '<div class="msep"></div>' +
-      ['Commit', 'Changes', 'Pull, Push', 'Branch', 'Remote', 'Stash', 'Tags', 'Worktrees'].map((k) => sub(k, k)).join('') + '<div class="msep"></div>' +
+      ['Commit', 'Changes', 'Pull, Push', 'Branch', 'Remote', 'Stash', 'Tags', 'Worktrees', 'Settings'].map((k) => sub(k, k)).join('') + '<div class="msep"></div>' +
       mi('Open Repository on Remote', 'openRepoRemote', '', false, '', 'open') + mi('Reveal in File Explorer', 'revealRepo', '', false, '', 'file') + '<div class="msep"></div>' +
       mi('Show Git Output', 'gitOutput', '', false, '', 'file') + mi('Refresh', 'reload', '', false, '', 'refresh')
   openMenu(repoMenuAnchor || document.body, html)
@@ -2283,7 +2290,11 @@ const actions = {
   commit() { doCommit() },
   commitMenu(el) { commitMenu(el) },
   branchMenu(el) { branchMenu(el) },
-  repoMenu(el) { repoMenu(el) },
+  repoMenu(el) {
+    // The merge editor's ⋯ menu can change Go to Next Conflict After Accepting too; show the saved value.
+    Promise.resolve(orca.storage.get('conflictAutoNext')).then((v) => { state.autoNext = v === true }).catch(() => {})
+    repoMenu(el)
+  },
   newBranch(el) {
     promptMenu(el, 'New branch name', 'Create branch and switch', (name) => mutate('scm.checkout', { name, create: true }))
   },
@@ -2387,9 +2398,19 @@ const menuActions = {
   togglePhotosMenu() { actions.togglePhotos(commitsAnchor || document.body) },
   wtDo(el) { run(async () => { await req('scm.sync', { action: el.dataset.do, workspaceId: el.dataset.ws }); state.wtAt = 0; await loadExtras() }) },
   // VS Code's merge-conflict menu on Merge Changes rows: every block of the file takes one side. Nothing is staged.
+  // The two VS Code settings GitScope follows; the conflict editor reads the second from the same storage.
+  async toggleSetting(el) {
+    const key = el.dataset.key
+    if (key === 'autoNext') { try { state.autoNext = (await orca.storage.get('conflictAutoNext')) === true } catch { /* keep ours */ } }
+    state[key] = !state[key]
+    orca.storage.set(key === 'autoNext' ? 'conflictAutoNext' : key, state[key]).catch(() => {})
+    render()
+  },
+  ccMergeBase(el) { run(async () => { const r = await req('scm.compareMergeBase', { hash: el.dataset.hash }); if (r && r.message) toast(r.message) }) },
   acceptAllFiles(el) {
     const paths = el.dataset.folder ? pathsUnder(el) : [el.dataset.path]
-    mutate('scm.conflictAcceptFiles', { paths, side: el.dataset.side }, () => toast(`Accepted all ${el.dataset.side} changes`))
+    const side = el.dataset.side
+    mutate('scm.conflictAcceptFiles', { paths, side }, () => toast(side === 'both' ? 'Accepted both changes in every conflict' : `Accepted all ${side} changes`))
   },
   stageKeep(el) { mutate('scm.stage', { paths: [el.dataset.path], force: true }) },
   stageDelete(el) { mutate('scm.stage', { paths: [el.dataset.path], deletion: 'delete' }) },
@@ -2617,7 +2638,7 @@ document.addEventListener('contextmenu', (e) => {
     : mi('Open Changes', 'fOpenChanges', attr, letter === 'D' && false, '', 'diff') + mi('Open File', 'fOpenFile', attr, letter === 'D', '', 'open') + '<div class="msep"></div>'
   if (section === 'staged') h += mi('Unstage Changes', 'fUnstage', attr, false, '', 'minus')
   else if (merge) h += mi('Stage Changes', 'fResolve', attr, false, '', 'plus') +
-    mi('Accept All Current', 'acceptAllFiles', attr + ' data-side="current"', false, '', 'check') + mi('Accept All Incoming', 'acceptAllFiles', attr + ' data-side="incoming"', false, '', 'check')
+    mi('Accept All Current', 'acceptAllFiles', attr + ' data-side="current"', false, '', 'check') + mi('Accept All Incoming', 'acceptAllFiles', attr + ' data-side="incoming"', false, '', 'check') + mi('Accept All Both', 'acceptAllFiles', attr + ' data-side="both"', false, '', 'check')
   else h += mi('Stage Changes', 'fStage', attr, false, '', 'plus') + mi('Discard Changes…', 'fDiscardAsk', attr, false, '', 'discard')
   h += '<div class="msep"></div>' + mi('Copy Path', 'fCopyPath', attr, false, '', 'copy') + mi('Copy Relative Path', 'fCopyRel', attr, false, '', 'copy') +
     mi('Reveal in File Manager', 'fReveal', attr, letter === 'D', '', 'folder')
@@ -2639,7 +2660,7 @@ document.addEventListener('contextmenu', (e) => {
   let h = ''
   if (section === 'staged') h += mi('Unstage Changes', 'folderUnstage', attr, false, '', 'minus')
   else if (section === 'conflicts') h += mi('Stage Changes', 'folderStage', attr, false, '', 'plus') +
-    mi('Accept All Current', 'acceptAllFiles', attr + ' data-side="current"', false, '', 'check') + mi('Accept All Incoming', 'acceptAllFiles', attr + ' data-side="incoming"', false, '', 'check')
+    mi('Accept All Current', 'acceptAllFiles', attr + ' data-side="current"', false, '', 'check') + mi('Accept All Incoming', 'acceptAllFiles', attr + ' data-side="incoming"', false, '', 'check') + mi('Accept All Both', 'acceptAllFiles', attr + ' data-side="both"', false, '', 'check')
   else h += mi('Stage Changes', 'folderStage', attr, false, '', 'plus') + mi('Discard Changes…', 'folderDiscardAsk', attr, false, '', 'discard')
   if (section === 'changes') h += mi('Add to .gitignore', 'fIgnore', attr, false, '', 'minus')
   h += '<div class="msep"></div>' + mi('Copy Path', 'fCopyPath', attr, false, '', 'copy') + mi('Copy Relative Path', 'fCopyRel', attr, false, '', 'copy') +
@@ -2753,6 +2774,7 @@ function drawCommitMenu(key) {
       sub('Reset Current Branch to Here', 'Reset Current Branch to Here') + mi('Rebase Current Branch onto Here…', 'ccDo', `${a} data-action="rebase"`, off || isHead) +
       mi('Checkout Commit…', 'ccDo', `${a} data-action="checkout"`, off || isHead) + '<div class="msep"></div>' +
       mi('Create Branch…', 'ccBranch', a, busy) + mi('Create Tag…', 'ccTag', a, busy) + '<div class="msep"></div>' +
+      mi('Compare with Merge Base', 'ccMergeBase', a, off, '', 'compare') + '<div class="msep"></div>' +
       sub('Open Changes', 'Open Changes') + sub('Browse', 'Browse') + sub('Copy As', 'Copy As') + '<div class="msep"></div>' +
       mi('Open Commit on Remote', 'cRemote', a, false, '', 'external')
   openMenu(anchor, html)
@@ -2813,6 +2835,8 @@ async function start() {
   }).catch(() => {})
   Promise.resolve(orca.storage.get('avatarPhotos')).then((saved) => { if (saved === 'yes') { state.avatarPhotos = 'yes'; render(); void loadAvatars() } else if (saved === 'no') { state.avatarPhotos = 'no'; render() } }).catch(() => {})
   // Not awaited: the saved view mode and list height are conveniences and must never hold up the first paint.
+  Promise.resolve(orca.storage.get('openDiffOnClick')).then((saved) => { if (saved === false) { state.openDiffOnClick = false; render() } }).catch(() => {})
+  Promise.resolve(orca.storage.get('conflictAutoNext')).then((saved) => { state.autoNext = saved === true }).catch(() => {})
   Promise.resolve(orca.storage.get('viewTree')).then((saved) => {
     if (typeof saved === 'boolean') { state.viewTree = saved; render() }
   }).catch(() => {})

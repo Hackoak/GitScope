@@ -19,8 +19,14 @@ export interface ConflictBlock {
   incoming: string[]
 }
 
-/** `both` is current then incoming (VS Code's Accept Both); `both-incoming` the other way round (merge editor). */
-export type Side = 'current' | 'incoming' | 'both' | 'both-incoming'
+/**
+ * `both` is current then incoming (VS Code's Accept Both); `both-incoming` the other way round (merge editor).
+ * `base` is the common ancestor (the merge editor's Ignore / Reset to base), which needs the block's base to be known.
+ */
+export type Side = 'current' | 'incoming' | 'both' | 'both-incoming' | 'base'
+
+/** A block's common-ancestor lines, or null when they are not known (the markers alone usually do not hold them). */
+export type BlockBases = (string[] | null)[]
 
 export interface ParsedFile {
   lines: string[]
@@ -87,7 +93,13 @@ export function parseConflicts(text: string): ParsedFile {
 }
 
 /** The lines a block becomes when one side is taken. */
-export function resolution(block: ConflictBlock, side: Side): string[] {
+export function resolution(block: ConflictBlock, side: Side, base?: string[] | null): string[] {
+  if (side === 'base') {
+    // A diff3 file carries its ancestor; otherwise it must come from git's stage 1 (see the worker's blockBases).
+    const known = base ?? (block.ancestor !== null ? block.base : null)
+    if (!known) throw new RangeError('The common ancestor of this conflict is not known.')
+    return known
+  }
   if (side === 'current') return block.current
   if (side === 'incoming') return block.incoming
   if (side === 'both-incoming') return [...block.incoming, ...block.current]
@@ -99,18 +111,20 @@ export function resolution(block: ConflictBlock, side: Side): string[] {
  * blocks differently in one pass (the merge editor's Complete Merge); `null` leaves that block's markers in place.
  */
 export function resolve(text: string, which: number | 'all', side: Side): string
-export function resolve(text: string, choices: (Side | null)[]): string
-export function resolve(text: string, which: number | 'all' | (Side | null)[], side?: Side): string {
+export function resolve(text: string, choices: (Side | null)[], bases?: BlockBases): string
+export function resolve(text: string, which: number | 'all' | (Side | null)[], side?: Side | BlockBases, bases?: BlockBases): string {
+  if (Array.isArray(which)) bases = side as BlockBases | undefined
   const file = parseConflicts(text)
   const pick = (i: number): Side | null =>
     Array.isArray(which) ? which[i] ?? null : which === 'all' || which === i ? (side as Side) : null
+  if (!Array.isArray(which) && side === 'base') throw new RangeError('Base is chosen per block, with its known ancestor.')
   if (!Array.isArray(which) && which !== 'all' && !file.blocks[which]) throw new RangeError(`No conflict number ${which + 1}.`)
   const out: string[] = []
   let at = 0
   file.blocks.forEach((block, i) => {
     const choice = pick(i)
     if (!choice) return
-    out.push(...file.lines.slice(at, block.start), ...resolution(block, choice))
+    out.push(...file.lines.slice(at, block.start), ...resolution(block, choice, bases?.[i]))
     at = block.end + 1
   })
   out.push(...file.lines.slice(at))

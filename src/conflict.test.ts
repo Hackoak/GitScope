@@ -41,7 +41,8 @@ async function mount(dir: string) {
         'workspace.list': {
           workspaces: [{ id: 'w1', kind: 'worktree', name: 'x', path: dir, branch: 'main', hostId: null }],
           truncated: false
-        }
+        },
+        'editor.open': { opened: true }
       }
     })
   })
@@ -362,6 +363,77 @@ test('a modify/delete conflict is kept by staging it, or removed with deletion: 
     assert.equal(existsSync(join(dir, 'b.txt')), false)
     assert.equal(status.conflicts.some((e) => e.path === 'b.txt'), false)
     await assert.rejects(worker.request('scm.conflictRead', { ...w, path: '../outside' }))
+    await worker.deactivate()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('the merge editor learns each block\'s ancestor from git, writes Reset to base, and compares a side with it', async () => {
+  const dir = cleanAroundConflict()
+  try {
+    const worker = await mount(dir)
+    const w = { workspaceId: 'w1' }
+    await worker.request('scm.branchAction', { ...w, action: 'merge', name: 'topic' })
+    // Git's default style writes no ancestor into the markers; it is rebuilt from the index stages.
+    let file = await worker.request('scm.conflictRead', { ...w, path: 'a.txt' })
+    assert.equal(file.blocks[0].ancestor, null)
+    assert.deepEqual(file.bases, [['three']])
+
+    assert.equal((await worker.request('scm.conflictBase', { ...w, path: 'a.txt' })).text, 'one\ntwo\nthree\nfour\nfive\n')
+    const diff = await worker.request('scm.conflictBaseDiff', { ...w, path: 'a.txt', side: 'incoming' })
+    assert.match(diff.text, /^-three$/m)
+    assert.match(diff.text, /^\+three topic$/m)
+    assert.equal(diff.noBase, false)
+
+    // Reset to base keeps the clean changes of both sides around it.
+    file = await worker.request('scm.conflictWrite', { ...w, path: 'a.txt', choices: ['base'], hash: file.hash })
+    assert.equal(readFileSync(join(dir, 'a.txt'), 'utf8'), 'ONE (main)\ntwo\nthree\nfour\nFIVE (topic)\n')
+    await worker.deactivate()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('a block edited by hand has no known ancestor, so Reset to base is refused rather than deleting it', async () => {
+  const dir = cleanAroundConflict()
+  try {
+    const worker = await mount(dir)
+    const w = { workspaceId: 'w1' }
+    await worker.request('scm.branchAction', { ...w, action: 'merge', name: 'topic' })
+    const text = readFileSync(join(dir, 'a.txt'), 'utf8').replace('three main', 'three main, edited')
+    writeFileSync(join(dir, 'a.txt'), text)
+    const file = await worker.request('scm.conflictRead', { ...w, path: 'a.txt' })
+    assert.deepEqual(file.bases, [null])
+    await assert.rejects(worker.request('scm.conflictWrite', { ...w, path: 'a.txt', choices: ['base'], hash: file.hash }))
+    assert.equal(readFileSync(join(dir, 'a.txt'), 'utf8'), text)
+    // The inline view never takes base.
+    await assert.rejects(worker.request('scm.conflictApply', { ...w, path: 'a.txt', which: 0, side: 'base' as 'current', hash: file.hash }))
+    await worker.deactivate()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('Compare with Merge Base finds the branch\'s base branch the way VS Code does, without writing config', async () => {
+  const dir = cleanAroundConflict()
+  try {
+    const worker = await mount(dir)
+    const w = { workspaceId: 'w1' }
+    const topic = sh(dir, 'rev-parse', 'topic').trim()
+    // No remote yet: there is no base branch.
+    await assert.rejects(worker.request('scm.compareMergeBase', { ...w, hash: topic }))
+    // The remote's default branch is the fallback.
+    sh(dir, 'update-ref', 'refs/remotes/origin/main', sh(dir, 'rev-parse', 'main~1').trim())
+    sh(dir, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main')
+    assert.equal((await worker.request('scm.compareMergeBase', { ...w, hash: topic })).base, 'origin/main')
+    // Unlike VS Code, the guess is not saved into the repository's config.
+    assert.throws(() => sh(dir, 'config', '--get', 'branch.main.vscode-merge-base'))
+    // The saved choice wins over it.
+    sh(dir, 'update-ref', 'refs/remotes/origin/release', topic + '~1')
+    sh(dir, 'config', 'branch.main.vscode-merge-base', 'origin/release')
+    assert.equal((await worker.request('scm.compareMergeBase', { ...w, hash: topic })).base, 'origin/release')
+    assert.equal(sh(dir, 'config', '--get', 'branch.main.vscode-merge-base').trim(), 'origin/release')
     await worker.deactivate()
   } finally {
     rmSync(dir, { recursive: true, force: true })
