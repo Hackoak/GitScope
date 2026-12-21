@@ -279,6 +279,22 @@
   .mx .lens button[disabled] { opacity: .45; cursor: default; text-decoration: none; color: var(--dim); }
   .cmenu .tk { display: inline-flex; width: 16px; }
   .cmenu .msep { height: 1px; background: var(--line); margin: 4px 2px; }
+  .mx.column { grid-template-columns: 1fr 1fr 1fr; grid-template-rows: minmax(0, 1fr); }
+  .mx.column.base-top { grid-template-rows: minmax(90px, .45fr) minmax(0, 1fr); }
+  .mx.column .pane.result { grid-column: auto; border-left: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+  .mx.column .pane + .pane { border-left: 1px solid var(--line); }
+  .mx.column.base-top .pane.base { grid-column: 1 / -1; }
+  .wdel { background: color-mix(in srgb, var(--del) 38%, transparent); border-radius: 2px; }
+  .wadd { background: color-mix(in srgb, var(--add) 38%, transparent); border-radius: 2px; }
+  .wch { background: color-mix(in srgb, var(--orca-foreground) 16%, transparent); border-radius: 2px; box-shadow: 0 0 0 1px color-mix(in srgb, var(--orca-foreground) 10%, transparent); }
+  /* overview ruler: where each conflict is, clickable, like VS Code's scrollbar marks */
+  .ruler { position: fixed; right: 0; width: 10px; z-index: 4; pointer-events: none; }
+  .mx .pane { position: relative; }
+  .mx .pane > .ruler { position: absolute; top: 31px; bottom: 0; }
+  .ruler i { position: absolute; left: 1px; right: 1px; min-height: 4px; border-radius: 1px; pointer-events: auto; cursor: pointer; }
+  .ruler i.cx-mark { background: linear-gradient(var(--cur) 0 50%, var(--inc) 50% 100%); }
+  .ruler i.unh { background: #fcba03; } .ruler i.hdl { background: #adaca8; }
+  .ruler i.sel { outline: 1px solid var(--orca-foreground); }
   .cx-bar .end { display: flex; align-items: center; gap: 8px; margin-left: auto; flex: none; }
   .cx-bar .sep-v { width: 1px; height: 16px; background: var(--line); margin: 0 2px; }
   .mx .ph .hash { display: inline-flex; align-items: center; gap: 4px; color: var(--dim); font-family: var(--mono); }
@@ -872,6 +888,7 @@ function render() {
     const panes = [...app.querySelectorAll('.pb')].map((el) => el.scrollTop), y = window.scrollY
     app.innerHTML = cxHTML()
     app.querySelectorAll('.pb').forEach((el, k) => { if (panes[k] !== undefined) el.scrollTop = panes[k] })
+    cxRulers()
     window.scrollTo(0, y)
     return
   }
@@ -1282,7 +1299,8 @@ const cxIcon = {
 const freshCx = () => ({ file: null, sel: 0, compare: {}, ask: null, busy: false, picks: [], mfocus: 0, done: null, sides: null, undo: [], redo: [], mundo: [], mredo: [],
   baseText: undefined, baseDiff: {}, cmpBase: { incoming: false, current: false } })
 // Merge editor view choices and VS Code's merge-conflict.autoNavigateNextConflict, kept across tabs.
-const cxPrefs = { baseView: 'off', autoNext: false }
+const cxPrefs = { baseView: 'off', autoNext: false, layout: 'mixed' }
+Promise.resolve(orca.storage.get('mergeLayout')).then((v) => { if (v === 'column') { cxPrefs.layout = v; if (state.stub && state.stub.kind === 'conflict') render() } }).catch(() => {})
 Promise.resolve(orca.storage.get('mergeBaseView')).then((v) => { if (v === 'top' || v === 'center') { cxPrefs.baseView = v; if (state.stub && state.stub.kind === 'conflict') { cxEnsureBase(); render() } } }).catch(() => {})
 Promise.resolve(orca.storage.get('conflictAutoNext')).then((v) => { cxPrefs.autoNext = v === true }).catch(() => {})
 /** Per block: the sides ticked, in order, and whether it counts as handled (VS Code's Ignore / Reset to base). */
@@ -1439,6 +1457,32 @@ function cxReveal() {
   if (row) row.scrollIntoView({ block: 'center' })
 }
 
+/* -- word-level changes inside a changed line, as VS Code tints them -- */
+const cxTokens = (t) => t.match(/\w+|\s+|[^\w\s]/g) || []
+/** `text` with the words not in `other` wrapped in `cls`; whole line plain when the lines are too long to compare. */
+function cxWordHTML(text, other, cls) {
+  if (other === undefined || text === undefined) return esc(text || '')
+  const a = cxTokens(text), b = cxTokens(other)
+  if (a.length * b.length > 40000) return esc(text)
+  const L = Array.from({ length: a.length + 1 }, () => new Uint16Array(b.length + 1))
+  for (let i = a.length - 1; i >= 0; i--) for (let j = b.length - 1; j >= 0; j--) L[i][j] = a[i] === b[j] ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1])
+  let out = '', run = '', i = 0, j = 0
+  const flush = () => { if (run) { out += /\S/.test(run) ? `<span class="${cls}">${esc(run)}</span>` : esc(run); run = '' } }
+  while (i < a.length) {
+    if (j < b.length && a[i] === b[j]) { flush(); out += esc(a[i]); i++; j++ }
+    else if (j < b.length && L[i][j + 1] >= L[i + 1][j]) j++
+    else run += a[i++]
+  }
+  flush()
+  return out
+}
+/** For each line of `side`, the `base` line it replaced (undefined for a line that is only added). */
+function cxPartners(base, side) {
+  const out = side.map(() => undefined)
+  for (const r of cxLineDiff(base, side)) if (r.t === 'chg' && r.ri && r.l !== undefined) out[r.ri - 1] = r.l
+  return out
+}
+
 /* -- Compare Changes: the current block against the incoming one, side by side -- */
 function cxLineDiff(a, b) {
   // Longest common subsequence on lines; blocks are small, and very large ones are shown as two plain columns.
@@ -1466,11 +1510,11 @@ function cxLineDiff(a, b) {
 
 function cxCompareHTML(i, b) {
   const rows = cxLineDiff(b.current, b.incoming)
-  const cell = (text, no, cls) => text === undefined ? `<td class="no"></td><td class="gap"></td>` : `<td class="no">${no || ''}</td><td class="${cls}">${esc(text) || ' '}</td>`
+  const cell = (text, no, cls, other) => text === undefined ? `<td class="no"></td><td class="gap"></td>` : `<td class="no">${no || ''}</td><td class="${cls}">${(cls ? cxWordHTML(text, other, cls === 'del' ? 'wdel' : 'wadd') : esc(text)) || ' '}</td>`
   return `<div class="cx-cmp"><div class="h"><span class="grow">${esc(cxBase())}: Current Changes ↔ Incoming Changes</span><button class="ib" data-cx="compare" data-i="${i}" title="Close">✕</button></div>` +
     `<table><colgroup><col style="width:40px"><col><col style="width:40px"><col></colgroup>` +
     `<tr class="colh"><td colspan="2">Current · ${esc(b.currentLabel || 'HEAD')}</td><td colspan="2">Incoming · ${esc(b.incomingLabel || 'incoming')}</td></tr>` +
-    (rows.length ? rows.map((r) => `<tr>${cell(r.l, r.li, r.t === 'same' ? '' : 'del')}${cell(r.r, r.ri, r.t === 'same' ? '' : 'add')}</tr>`).join('') : '<tr><td colspan="4" class="dim" style="padding:6px 8px">Both sides are empty.</td></tr>') +
+    (rows.length ? rows.map((r) => `<tr>${cell(r.l, r.li, r.t === 'same' ? '' : 'del', r.r)}${cell(r.r, r.ri, r.t === 'same' ? '' : 'add', r.l)}</tr>`).join('') : '<tr><td colspan="4" class="dim" style="padding:6px 8px">Both sides are empty.</td></tr>') +
     `</table></div>`
 }
 
@@ -1479,7 +1523,7 @@ function cxBarHTML(merge) {
   const f = state.cx.file, n = f ? f.blocks.length : 0, busy = state.cx.busy
   const kind = f && f.conflict ? `<span class="cx-kind" title="Conflict: ${esc(CX_KINDS[f.conflict] || f.conflict)}">Conflict: ${esc(CX_KINDS[f.conflict] || f.conflict)}</span>` : ''
   const count = !f ? '' : n ? `<span class="count">${merge ? '' : `Conflict ${state.cx.sel + 1} of `}${n}${merge ? (n === 1 ? ' conflict' : ' conflicts') : ''}</span>` : `<span class="count done">No conflicts</span>`
-  const nav = `<button class="ib" data-cx="prev" title="Previous Conflict" ${n ? '' : 'disabled'}>${cxIcon.up}</button><button class="ib" data-cx="next" title="Next Conflict" ${n ? '' : 'disabled'}>${cxIcon.down}</button>`
+  const nav = `<button class="ib" data-cx="prev" title="Previous Conflict (Shift+F7)" ${n ? '' : 'disabled'}>${cxIcon.up}</button><button class="ib" data-cx="next" title="Next Conflict (F7)" ${n ? '' : 'disabled'}>${cxIcon.down}</button>`
   const sides = state.cx.sides, short = (h) => h ? h.slice(0, 7) : ''
   const prevAt = sides && sides.current && sides.current.last, nextAt = sides && sides.incoming && sides.incoming.last
   const revs = `<button class="ib" data-cx="rev" data-at="${esc(prevAt || '')}" ${prevAt ? '' : 'disabled'} title="Open Changes with Previous Revision${prevAt ? ` (${short(prevAt)}, current side)` : ''}">${cxIcon.prevRev}</button>` +
@@ -1502,6 +1546,12 @@ function cxAskHTML() {
     const them = f.conflict === 'UD'
     return `<div class="cx-banner"><span class="grow">File "${esc(cxBase())}" was deleted by ${them ? 'them and modified by us' : 'us and modified by them'}. What would you like to do?</span>` +
       `<button class="btn primary" data-cx="stageYes">${them ? 'Keep Our Version' : 'Keep Their Version'}</button><button class="btn" data-cx="deleteYes">Delete File</button><button class="btn" data-cx="askNo">Cancel</button></div>`
+  }
+  if (ask === 'leave') {
+    // VS Code's wording when a merge editor with changes is closed.
+    const left = cxRemaining()
+    return `<div class="cx-banner"><span class="grow">Do you want to save the changes you made to <b>${esc(cxBase())}</b>? <span class="dim">${left ? 'The file contains unhandled conflicts. ' : ''}Your changes will be lost if you don't save them.</span></span>` +
+      `<button class="btn primary" data-cx="leaveSave">${left ? 'Save with Conflicts' : 'Save'}</button><button class="btn" data-cx="leaveDiscard">Don't Save</button><button class="btn" data-cx="askNo">Cancel</button></div>`
   }
   if (ask === 'complete') {
     const left = cxRemaining()
@@ -1615,13 +1665,14 @@ function cxPaneHTML(pane, pick) {
   const f = state.cx.file
   const rows = []
   let no = 0, at = 0
-  const plain = (text, cls = '') => `<tr class="mrow ${cls}"><td class="no">${++no}</td><td class="code">${esc(text) || ' '}</td></tr>`
+  const plain = (text, cls = '', html) => `<tr class="mrow ${cls}"><td class="no">${++no}</td><td class="code">${(html !== undefined ? html : esc(text)) || ' '}</td></tr>`
   f.blocks.forEach((b, i) => {
     for (; at < b.start; at++) rows.push(plain(f.lines[at]))
     const r = pick(b, i), focus = i === state.cx.sel ? ' focus' : ''
     rows.push(`<tr class="mlens" id="m${pane}-b${i}"><td class="no"></td><td class="code">${r.lens || ''}</td></tr>`)
     if (r.placeholder) rows.push(`<tr class="unres${focus}"><td class="no"></td><td class="code">${esc(r.placeholder)}</td></tr>`)
-    for (const line of r.lines || []) rows.push(plain(line, r.cls + focus))
+    const html = r.html || []
+    ;(r.lines || []).forEach((line, k) => rows.push(plain(line, r.cls + focus, html[k])))
     if (r.empty) rows.push(`<tr class="${r.cls}${focus}"><td class="no"></td><td class="code"><span class="tag">(nothing: this conflict becomes empty)</span></td></tr>`)
     at = b.end + 1
   })
@@ -1685,8 +1736,10 @@ function cxMergeHTML() {
   const f = state.cx.file
   if (f.unreadable || !f.blocks.length) return cxInlineHTML()
   const left = cxRemaining()
-  const inc = cxPaneHTML('inc', (b, i) => ({ lines: b.incoming, cls: 'inc', lens: cxInputLens(i, 'incoming') }))
-  const cur = cxPaneHTML('cur', (b, i) => ({ lines: b.current, cls: 'cur', lens: cxInputLens(i, 'current') }))
+  // Words each side changed against the common ancestor, when it is known.
+  const tint = (b, i, lines) => { const base = f.bases && f.bases[i]; if (!base) return undefined; const p = cxPartners(base, lines); return lines.map((l, k) => p[k] === undefined ? undefined : cxWordHTML(l, p[k], 'wch')) }
+  const inc = cxPaneHTML('inc', (b, i) => ({ lines: b.incoming, html: tint(b, i, b.incoming), cls: 'inc', lens: cxInputLens(i, 'incoming') }))
+  const cur = cxPaneHTML('cur', (b, i) => ({ lines: b.current, html: tint(b, i, b.current), cls: 'cur', lens: cxInputLens(i, 'current') }))
   const res = cxPaneHTML('res', (b, i) => {
     const c = cxChoice(i), base = f.bases && f.bases[i]
     // As in VS Code, an unhandled conflict shows the common ancestor in the Result until a side is taken.
@@ -1708,21 +1761,23 @@ function cxMergeHTML() {
   const all = (side, label) => `<button class="ib" data-cx="pickAll" data-side="${side}" title="Accept All ${label}">${cxIcon.checkAll}</button>`
   const cmp = (side) => `<button class="ib ${state.cx.cmpBase[side] ? 'on' : ''}" data-cx="cmpBase" data-side="${side}" title="${state.cx.cmpBase[side] ? 'Back to the side' : 'Compare With Base'}">${cxIcon.compare}</button>`
   const body = (side, html) => state.cx.cmpBase[side] ? cxBaseDiffHTML(side) : html
-  const bv = cxPrefs.baseView
+  const column = cxPrefs.layout === 'column'
+  // Column layout has no middle slot for the base: it goes on top.
+  const bv = column && cxPrefs.baseView === 'center' ? 'top' : cxPrefs.baseView
   const basePane = bv === 'off' ? '' : `<div class="pane base">${ph('Base', `<span class="lbl">common ancestor</span>`)}<div class="pb">${cxBasePaneHTML()}</div></div>`
+  const incPane = `<div class="pane" data-pane="inc">${ph('Incoming', who('incoming', b0.incomingLabel), all('incoming', 'Incoming') + cmp('incoming'))}<div class="pb">${body('incoming', inc)}</div></div>`
+  const curPane = `<div class="pane" data-pane="cur">${ph('Current', who('current', b0.currentLabel), all('current', 'Current') + cmp('current'))}<div class="pb">${body('current', cur)}</div></div>`
   return cxBarHTML(true) + cxAskHTML() +
-    `<div class="mx ${bv === 'off' ? '' : 'base-' + bv}">` + (bv === 'top' ? basePane : '') +
-    `<div class="pane">${ph('Incoming', who('incoming', b0.incomingLabel), all('incoming', 'Incoming') + cmp('incoming'))}<div class="pb">${body('incoming', inc)}</div></div>` +
-    (bv === 'center' ? basePane : '') +
-    `<div class="pane">${ph('Current', who('current', b0.currentLabel), all('current', 'Current') + cmp('current'))}<div class="pb">${body('current', cur)}</div></div>` +
-    `<div class="pane result">${ph('Result', `<span class="lbl">${esc(cxPath())}</span>`,
+    `<div class="mx ${column ? 'column' : ''} ${bv === 'off' ? '' : 'base-' + bv}">` + (bv === 'top' ? basePane : '') +
+    incPane + (bv === 'center' ? basePane : '') + (column ? '' : curPane) +
+    `<div class="pane result" data-pane="res">${ph('Result', `<span class="lbl">${esc(cxPath())}</span>`,
       // As in VS Code: the count goes to the next unhandled conflict, ↺ resets the Result, and Complete Merge shows at 0.
       (left
         ? `<button class="remain" data-cx="nextUnhandled" title="Go to the next unhandled conflict">${left} ${left === 1 ? 'Conflict' : 'Conflicts'} Remaining</button>`
         : `<span class="remain done" title="All conflicts handled, the merge can be completed now.">No Conflicts Remaining</span>`) +
       `<button class="ib" data-cx="resetResult" title="Reset Result">${cxIcon.reset}</button>` +
       (left ? '' : `<button class="btn primary" data-cx="complete" ${state.cx.busy ? 'disabled' : ''}>Complete Merge</button>`))}<div class="pb">${res}</div></div>` +
-    `</div>`
+    (column ? curPane : '') + `</div>`
 }
 
 function cxHTML() {
@@ -1730,6 +1785,22 @@ function cxHTML() {
   if (state.stub.base) return cxBaseFileHTML()
   return state.stub.merge ? cxMergeHTML() : cxInlineHTML()
 }
+
+/** Save: writes the Result to the file (unhandled conflicts keep their markers) without staging, then leaves. */
+function cxSaveMerge() {
+  const f = state.cx.file
+  const choices = f.blocks.map((_, i) => { const c = cxChoice(i); return c === 'both' && state.cx.picks[i].order[0] === 'incoming' ? 'both-incoming' : c })
+  return cxRun(async () => {
+    const res = await request('scm.conflictWrite', { path: cxPath(), choices, hash: f.hash, stage: false })
+    cxRecord(res)
+    state.cx.mundo = []; state.cx.mredo = []
+    state.cx.picks = cxFreshPicks(state.cx.file.blocks.length)
+    state.stub = Object.assign({}, state.stub, { merge: false })
+    state.cx.sel = 0
+  }, 'Saved')
+}
+
+function cxLeaveMerge() { state.stub = Object.assign({}, state.stub, { merge: false }); state.cx.ask = null; render(); cxReveal() }
 
 function cxComplete(force) {
   if (!force && cxRemaining()) { state.cx.ask = 'complete'; render(); return }
@@ -1770,7 +1841,14 @@ document.addEventListener('click', (e) => {
   else if (a === 'cmpBase') cxToggleCmpBase(el.dataset.side)
   else if (a === 'more') cxMoreMenu(el)
   else if (a === 'merge') { state.stub = Object.assign({}, state.stub, { merge: true }); state.cx.sel = 0; cxEnsureBase(); render(); cxReveal() }
-  else if (a === 'inline') { state.stub = Object.assign({}, state.stub, { merge: false }); state.cx.ask = null; render(); cxReveal() }
+  else if (a === 'inline') {
+    // VS Code asks before a merge editor with choices in it is closed: complete it, or discard them.
+    if (state.cx.picks.some((p) => p.order.length || p.handled)) { state.cx.ask = 'leave'; render(); return }
+    cxLeaveMerge()
+  }
+  else if (a === 'leaveDiscard') { state.cx.picks = cxFreshPicks(state.cx.file.blocks.length); state.cx.mundo = []; state.cx.mredo = []; cxLeaveMerge() }
+  else if (a === 'leaveSave') cxSaveMerge()
+  else if (a === 'mark') { state.cx.sel = i; render(); cxReveal() }
   else if (a === 'openFile') request('scm.open', { path: cxPath() }).catch((err) => toast(errText(err), true))
   else if (a === 'stage') cxStage()
   else if (a === 'stageYes') cxStage('keep')
@@ -1789,6 +1867,39 @@ document.addEventListener('click', (e) => {
   }
 })
 
+/**
+ * Marks for every conflict down the right edge, like VS Code's overview ruler: green over blue in the file view;
+ * in the merge editor yellow for an unhandled conflict and grey for a handled one. Clicking one goes there.
+ */
+function cxRulers() {
+  const f = state.cx.file
+  if (!f || !f.blocks.length || state.stub.base) return
+  const mark = (i, top, height, cls) => `<i class="${cls}${i === state.cx.sel ? ' sel' : ''}" data-cx="mark" data-i="${i}" style="top:${top.toFixed(2)}%;height:${Math.max(height, 0.4).toFixed(2)}%" title="Conflict ${i + 1}"></i>`
+  if (!state.stub.merge) {
+    const total = document.documentElement.scrollHeight || 1, bar = document.querySelector('.cx-bar')
+    const marks = f.blocks.map((b, i) => {
+      const lens = document.getElementById('cx-b' + i)
+      if (!lens) return ''
+      const end = lens.nextElementSibling ? [...Array(b.end - b.start + 1)].reduce((el) => (el && el.nextElementSibling) || el, lens) : lens
+      return mark(i, (lens.offsetTop / total) * 100, ((end.offsetTop + end.offsetHeight - lens.offsetTop) / total) * 100, 'cx-mark')
+    }).join('')
+    const r = document.createElement('div')
+    r.className = 'ruler'; r.style.top = (bar ? bar.getBoundingClientRect().bottom : 40) + 'px'; r.style.bottom = '0'
+    r.innerHTML = marks
+    document.getElementById('app').appendChild(r)
+    return
+  }
+  for (const pane of document.querySelectorAll('.mx .pane[data-pane]')) {
+    const key = pane.dataset.pane, pb = pane.querySelector('.pb'), total = (pb && pb.scrollHeight) || 1
+    if (!pb || !pb.querySelector('table.cx')) continue
+    const marks = f.blocks.map((b, i) => {
+      const row = document.getElementById(`m${key}-b${i}`)
+      return row ? mark(i, (row.offsetTop / total) * 100, ((row.offsetHeight * 2) / total) * 100, cxChoice(i) ? 'hdl' : 'unh') : ''
+    }).join('')
+    pane.insertAdjacentHTML('beforeend', `<div class="ruler">${marks}</div>`)
+  }
+}
+
 /** The merge editor's ⋯ menu: what VS Code keeps in the merge editor's title overflow. */
 async function cxMoreMenu(anchor) {
   closeMenu()
@@ -1798,7 +1909,8 @@ async function cxMoreMenu(anchor) {
   const sep = '<div class="msep"></div>'
   const menu = document.createElement('div')
   menu.id = 'cmenu'; menu.className = 'cmenu'
-  menu.innerHTML = item('base:off', 'Hide Base', cxPrefs.baseView === 'off') + item('base:top', 'Show Base Top', cxPrefs.baseView === 'top') + item('base:center', 'Show Base Center', cxPrefs.baseView === 'center') +
+  menu.innerHTML = item('layout:mixed', 'Mixed Layout', cxPrefs.layout === 'mixed') + item('layout:column', 'Column Layout', cxPrefs.layout === 'column') + sep +
+    item('base:off', 'Hide Base', cxPrefs.baseView === 'off') + item('base:top', 'Show Base Top', cxPrefs.baseView === 'top') + item('base:center', 'Show Base Center', cxPrefs.baseView === 'center') +
     item('openBase', 'Open Base File') + sep + item('combineAll', 'Accept All Combination', false, !n) + sep +
     item('autoNext', 'Go to Next Conflict After Accepting', cxPrefs.autoNext)
   document.body.appendChild(menu)
@@ -1810,12 +1922,34 @@ async function cxMoreMenu(anchor) {
     if (!b || b.disabled) return
     closeMenu()
     const [act, arg] = b.dataset.cxm.split(':')
-    if (act === 'base') { cxPrefs.baseView = arg; orca.storage.set('mergeBaseView', arg).catch(() => {}); cxEnsureBase(); render() }
+    if (act === 'layout') { cxPrefs.layout = arg; orca.storage.set('mergeLayout', arg).catch(() => {}); render() }
+    else if (act === 'base') { cxPrefs.baseView = arg; orca.storage.set('mergeBaseView', arg).catch(() => {}); cxEnsureBase(); render() }
     else if (act === 'openBase') request('scm.conflictOpen', { path: cxPath(), base: true }).catch((err) => toast(errText(err), true))
     else if (act === 'combineAll') { cxSnapshot(); state.cx.picks = state.cx.file.blocks.map(() => ({ order: ['incoming', 'current'], handled: true })); render() }
     else if (act === 'autoNext') { cxPrefs.autoNext = !cxPrefs.autoNext; orca.storage.set('conflictAutoNext', cxPrefs.autoNext).catch(() => {}); toast(cxPrefs.autoNext ? 'Goes to the next conflict after accepting' : 'Stays on the conflict after accepting') }
   })
 }
+
+/**
+ * Keys (VS Code has these as commands without default keys): F7 / Shift+F7 go to the next / previous conflict
+ * (unhandled ones in the merge editor), Alt+1 / Alt+2 toggle the focused conflict's Incoming / Current.
+ */
+document.addEventListener('keydown', (e) => {
+  if (!state.stub || state.stub.kind !== 'conflict' || state.stub.base || !state.cx.file || !state.cx.file.blocks.length || e.metaKey || e.ctrlKey) return
+  if (e.target.closest && e.target.closest('textarea, input:not([type="checkbox"])')) return
+  const merge = !!state.stub.merge
+  if (e.key === 'F7' && !e.altKey) {
+    e.preventDefault()
+    if (!merge) return cxGo(e.shiftKey ? -1 : 1)
+    const n = state.cx.file.blocks.length, d = e.shiftKey ? -1 : 1
+    for (let k = 1; k <= n; k++) { const j = (state.cx.sel + d * k + n * k) % n; if (!cxChoice(j)) { state.cx.sel = j; break } }
+    render(); cxReveal()
+  } else if (merge && e.altKey && !e.shiftKey && (e.code === 'Digit1' || e.code === 'Digit2')) {
+    e.preventDefault()
+    const i = state.cx.sel, side = e.code === 'Digit1' ? 'incoming' : 'current'
+    cxPick(i, (p) => { const on = !p.order.includes(side); p.order = on ? [...p.order, side] : p.order.filter((x) => x !== side); p.handled = p.order.length > 0 })
+  }
+})
 
 document.addEventListener('keydown', (e) => {
   if (!state.stub || state.stub.kind !== 'conflict' || !(e.metaKey || e.ctrlKey) || e.altKey) return

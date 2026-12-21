@@ -599,7 +599,7 @@ const state = {
   // Worktrees of this repository (refreshed at most every WORKTREE_TTL ms) and the changes list's view mode.
   worktrees: [], wtAt: 0, viewTree: false, treeCollapsed: {},
   // VS Code's git.openDiffOnClick and merge-conflict.autoNavigateNextConflict.enabled, with their defaults.
-  openDiffOnClick: true, autoNext: false,
+  openDiffOnClick: true, autoNext: false, mergeEditor: false,
   // Explorer: which tab is showing, what each tab last loaded (null = not yet), and which remotes are open.
   explorerTab: 'branches', explorerData: { branches: null, remotes: null, tags: null, contributors: null },
   explorerLoading: false, remoteOpen: {},
@@ -1857,7 +1857,8 @@ function drawRepoMenu(key) {
       mi('View Stash…', 'stashPick', 'data-do="view"', !state.stashes.length),
     Tags: mi('Create Tag…', 'createTag') + mi('Delete Tag…', 'deleteTag') + mi('Delete Remote Tag…', 'deleteRemoteTag') + '<div class="msep"></div>' + mi('Push Tags', 'pushTags'),
     Settings: mi('Open Changes on Click', 'toggleSetting', 'data-key="openDiffOnClick"', false, '', state.openDiffOnClick ? 'check' : '') +
-      mi('Go to Next Conflict After Accepting', 'toggleSetting', 'data-key="autoNext"', false, '', state.autoNext ? 'check' : ''),
+      mi('Go to Next Conflict After Accepting', 'toggleSetting', 'data-key="autoNext"', false, '', state.autoNext ? 'check' : '') +
+      mi('Open Conflicts in Merge Editor', 'toggleSetting', 'data-key="mergeEditor"', false, '', state.mergeEditor ? 'check' : ''),
     Worktrees: mi('Create Worktree…', 'createWorktree') +
       (others.length ? '<div class="msep"></div>' + others.map((w) => mi(esc(w.branch || w.name), 'openWt', `data-ws="${esc(w.workspaceId || '')}"`, !w.workspaceId, 'Open')).join('') : '') +
       (others.some((w) => !w.isMain) ? '<div class="msep"></div>' + mi('Delete Worktree…', 'deleteWorktree') : '')
@@ -2041,7 +2042,7 @@ function arm(key) { if (state.pending === key) { state.pending = null; return tr
 async function openFiles(entries) {
   const cap = 20
   for (const [e, staged, asFile] of entries.slice(0, cap)) {
-    try { await req(asFile ? 'scm.conflictOpen' : 'scm.diffOpen', asFile ? { path: e.path } : { path: e.path, staged }) } catch (err) { fail(err); return }
+    try { await req(asFile ? 'scm.conflictOpen' : 'scm.diffOpen', asFile ? (state.mergeEditor ? { path: e.path, merge: true } : { path: e.path }) : { path: e.path, staged }) } catch (err) { fail(err); return }
   }
   if (entries.length > cap) toast(`Opened the first ${cap} of ${entries.length} files`)
 }
@@ -2275,7 +2276,8 @@ const actions = {
   stageAll() { mutate('scm.stage', { paths: state.status.changes.map((e) => e.path) }) },
   unstageAll() { mutate('scm.unstage', { paths: state.status.staged.map((e) => e.path) }) },
   discardAll() { if (arm('all:changes')) mutate('scm.discard', { paths: state.status.changes.map((e) => e.path) }) },
-  openConflict(el) { run(() => req('scm.conflictOpen', { path: el.dataset.path })) },
+  // git.mergeEditor: with it on, opening a conflicted file goes straight to the merge editor.
+  openConflict(el) { run(() => req('scm.conflictOpen', state.mergeEditor ? { path: el.dataset.path, merge: true } : { path: el.dataset.path })) },
   stageAllMerge(el) { stageChecked(state.status.conflicts.map((e) => e.path), el) },
   abort() { if (arm('abort')) mutate('scm.abort', {}) },
   skipOp() { mutate('scm.skip', {}, () => toast('Skipped that commit')) },
@@ -2835,6 +2837,7 @@ async function start() {
   }).catch(() => {})
   Promise.resolve(orca.storage.get('avatarPhotos')).then((saved) => { if (saved === 'yes') { state.avatarPhotos = 'yes'; render(); void loadAvatars() } else if (saved === 'no') { state.avatarPhotos = 'no'; render() } }).catch(() => {})
   // Not awaited: the saved view mode and list height are conveniences and must never hold up the first paint.
+  Promise.resolve(orca.storage.get('mergeEditor')).then((saved) => { state.mergeEditor = saved === true }).catch(() => {})
   Promise.resolve(orca.storage.get('openDiffOnClick')).then((saved) => { if (saved === false) { state.openDiffOnClick = false; render() } }).catch(() => {})
   Promise.resolve(orca.storage.get('conflictAutoNext')).then((saved) => { state.autoNext = saved === true }).catch(() => {})
   Promise.resolve(orca.storage.get('viewTree')).then((saved) => {

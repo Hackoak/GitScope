@@ -231,6 +231,14 @@ check(called('scm.discard'), 'discard on second press')
   check(d.querySelector(rowSel).dataset.act === 'openConflict', 'on again: the row opens the conflict editor')
   await click('[data-act="repoMenu"]'); await click('#menu [data-sub="Settings"]'); await click('#menu [data-menu="toggleSetting"][data-key="autoNext"]'); await tick()
   check(called('storage.set', (i) => i.key === 'conflictAutoNext' && i.value === true), 'Go to Next Conflict After Accepting is saved where the conflict editor reads it')
+  await click('[data-act="repoMenu"]'); await click('#menu [data-sub="Settings"]'); await click('#menu [data-menu="toggleSetting"][data-key="mergeEditor"]'); await tick()
+  await click(rowSel); await tick()
+  check(called('scm.conflictOpen', (i) => i.path === 'c.txt' && i.merge === true), 'Open Conflicts in Merge Editor (git.mergeEditor): the row opens the merge editor')
+  const mergeOpens = () => calls.filter(([n, i]) => n === 'scm.conflictOpen' && i.merge === true).length
+  const m0 = mergeOpens()
+  await click('#changesHead [data-act="openAllChanges"]'); await tick(); await tick()
+  check(mergeOpens() > m0, 'and Open All Changes opens conflicted files in the merge editor too')
+  await click('[data-act="repoMenu"]'); await click('#menu [data-sub="Settings"]'); await click('#menu [data-menu="toggleSetting"][data-key="mergeEditor"]'); await tick()
 }
 
 // ---- menus ----

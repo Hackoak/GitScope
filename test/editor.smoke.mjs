@@ -659,6 +659,33 @@ const stub = (path) => JSON.stringify({ v: 1, workspaceId: 'w1', hash: HASH, pat
   await t.open(JSON.stringify({ v: 1, workspaceId: 'w1', kind: 'conflict', path: 'src/price.ts', base: true }))
   check(t.d.querySelector('.cx-bar').textContent.includes('Base · read-only') && t.d.querySelector('table.cx').textContent.includes('const price = 11') && !t.d.querySelector('.lens, input'), 'the base tab shows the ancestor with no actions')
 
+  // ---- medium list: word tints, ruler marks, keys, leaving with choices, column layout ----
+  bases = [['const price = 11']]
+  await t.open(JSON.stringify({ v: 1, workspaceId: 'w1', kind: 'conflict', path: 'src/price.ts', merge: true }))
+  check(t.d.querySelector('.pane[data-pane="inc"] .wch')?.textContent === '12' && t.d.querySelector('.pane[data-pane="cur"] .wch')?.textContent === '10', 'each side tints the words it changed against the base')
+  check(t.d.querySelectorAll('.pane[data-pane] .ruler i.unh').length === 3, 'every pane has an unhandled (yellow) mark for the conflict')
+  t.d.body.dispatchEvent(new t.d.defaultView.KeyboardEvent('keydown', { key: '1', code: 'Digit1', altKey: true, bubbles: true })); await tick(); await tick()
+  check(t.d.querySelector('input[data-cx="pick"][data-side="incoming"]').checked && t.d.querySelector('.pane.result tr.res-inc') && t.d.querySelector('.ruler i.hdl'), 'Alt+1 toggles Incoming on the focused conflict; its mark turns handled')
+  await t.click('[data-cx="inline"]')
+  check(t.d.querySelector('.cx-banner').textContent.includes('Do you want to save the changes you made to price.ts?') && t.d.querySelector('[data-cx="leaveSave"]').textContent === 'Save' && t.d.querySelector('[data-cx="leaveDiscard"]').textContent === "Don't Save", 'leaving with choices asks Save / Don\'t Save, in VS Code\'s words')
+  await t.click('[data-cx="leaveDiscard"]')
+  check(!t.d.querySelector('.mx') && t.d.querySelector('.lens') && !t.calls.some(([n, i]) => n === 'scm.conflictWrite' && i.choices[0] === 'incoming'), 'Don\'t Save goes back to the file, writing nothing')
+  await t.click('[data-cx="merge"]'); await t.click('input[data-cx="pick"][data-side="current"]'); await t.click('[data-cx="inline"]')
+  await t.click('[data-cx="leaveSave"]')
+  check(t.calls.some(([n, i]) => n === 'scm.conflictWrite' && i.choices[0] === 'current' && i.stage === false), 'Save writes the Result without staging (only Complete Merge stages)')
+  await t.open(JSON.stringify({ v: 1, workspaceId: 'w1', kind: 'conflict', path: 'src/price.ts' }))
+  await t.click('[data-cx="compare"]')
+  check(t.d.querySelector('.cx-cmp .wdel')?.textContent === '10' && t.d.querySelector('.cx-cmp .wadd')?.textContent === '12', 'Compare Changes tints the changed words')
+  check(t.d.querySelector('.ruler i.cx-mark'), 'the file view marks the conflict on the right edge')
+  const before = t.calls.filter(([n]) => n === 'scrollIntoView').length
+  t.d.body.dispatchEvent(new t.d.defaultView.KeyboardEvent('keydown', { key: 'F7', bubbles: true })); await tick()
+  check(t.calls.filter(([n]) => n === 'scrollIntoView').length > before, 'F7 goes to the next conflict')
+  await t.click('[data-cx="merge"]')
+  await t.click('[data-cx="more"]'); await t.click('#cmenu [data-cxm="layout:column"]')
+  const cols = [...t.d.querySelectorAll('.mx.column .pane .ph b')].map((b) => b.textContent).join('|')
+  check(cols === 'Incoming|Result|Current' && t.calls.some(([n, k, v]) => n === 'storage.set' && k === 'mergeLayout' && v === 'column'), 'Column Layout: Incoming | Result | Current, remembered: ' + cols)
+  await t.click('[data-cx="more"]'); await t.click('#cmenu [data-cxm="layout:mixed"]')
+
   // The inline bar stays as it is: no ⋯ there.
   bases = [['const price = 11']]
   await t.open(JSON.stringify({ v: 1, workspaceId: 'w1', kind: 'conflict', path: 'src/price.ts' }))
