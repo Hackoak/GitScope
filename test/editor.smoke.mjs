@@ -597,9 +597,14 @@ const stub = (path) => JSON.stringify({ v: 1, workspaceId: 'w1', hash: HASH, pat
   const lines = ['top', '<<<<<<< HEAD', 'const price = 10', '=======', 'const price = 12', '>>>>>>> feature/payments', 'bottom']
   const block = { start: 1, end: 5, splitter: 3, ancestor: null, currentLabel: 'HEAD', incomingLabel: 'feature/payments', current: ['const price = 10'], base: [], incoming: ['const price = 12'] }
   let bases = [['const price = 11']]
+  // Both sides change the same line of the ancestor: VS Code offers no Accept Combination for it.
+  let combos = [null]
   const t = mount({ extra: {
-    'scm.conflictRead': () => ({ path: 'src/price.ts', conflict: 'UU', hash: 'h1', lines, blocks: [block], bases }),
+    'scm.conflictRead': () => ({ path: 'src/price.ts', conflict: 'UU', hash: 'h1', lines, blocks: [block], bases, combos }),
     'scm.conflictSides': () => ({ current: null, incoming: null }),
+    'scm.conflictInputs': () => ({ hash: 'h1',
+      incoming: { lines: ['top', 'const price = 12', 'bottom', 'export { price }'], blocks: [[1, 2]], changes: [[3, 4]] },
+      current: null }),
     'scm.conflictWrite': () => ({ path: 'src/price.ts', conflict: null, hash: 'h3', lines: ['top', 'const price = 11', 'bottom'], blocks: [], bases: [], undo: 'x' }),
     'scm.conflictBaseDiff': (i) => ({ text: `diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-const price = 11\n+const price = ${i.side === 'incoming' ? 12 : 10}\n`, truncated: false, noBase: false }),
     'scm.conflictBase': () => ({ text: 'top\nconst price = 11\nbottom\n' }),
@@ -611,22 +616,22 @@ const stub = (path) => JSON.stringify({ v: 1, workspaceId: 'w1', hash: HASH, pat
   await t.open(JSON.stringify({ v: 1, workspaceId: 'w1', kind: 'conflict', path: 'src/price.ts', merge: true }))
   check(t.d.querySelector('.pane.result tr.unres') && result().includes('const price = 11'), 'an unhandled conflict shows the common ancestor in the Result, as VS Code does')
   const incLens = t.d.querySelector('#minc-b0').textContent
-  check(incLens.includes('Accept Incoming') && incLens.includes('Accept Combination (Incoming First)') && incLens.includes('Ignore'), 'input actions: Accept, Accept Combination (X First), Ignore: ' + incLens)
+  check(incLens.includes('Accept Incoming') && !incLens.includes('Combination') && incLens.includes('Ignore'), 'input actions: Accept and Ignore; no Accept Combination where the edits overlap: ' + incLens)
 
   await t.click('[data-cx="ignore"][data-side="incoming"]')
   check(result().includes('No Changes Accepted') && t.d.querySelector('[data-cx="complete"]') && t.d.querySelector('.pane.result tr.res-base'), 'Ignore with nothing taken leaves the base, handled: No Changes Accepted, Complete Merge shows')
   await key(false)
   check(t.d.querySelector('.pane.result tr.unres') && !t.d.querySelector('[data-cx="complete"]'), 'Cmd+Z takes Ignore back')
 
-  await t.click('[data-cx="combine"][data-side="incoming"]')
+  await t.click('input[data-cx="pick"][data-side="incoming"]'); await t.click('input[data-cx="pick"][data-side="current"]')
   const rows = [...t.d.querySelectorAll('.pane.result tr.mrow td.code')].map((c) => c.textContent)
-  check(rows.join('|') === 'top|const price = 12|const price = 10|bottom', 'Accept Combination (Incoming First) puts incoming then current: ' + rows.join('|'))
-  check(result().includes('Remove Incoming') && result().includes('Remove Current') && result().includes('Reset to base'), 'Result actions: Remove each side, Reset to base')
+  check(rows.join('|') === 'top|const price = 12|const price = 10|bottom', 'ticking both puts them one after the other, in the order ticked: ' + rows.join('|'))
+  check(result().includes('Incoming + Current') && result().includes('Remove Incoming') && result().includes('Remove Current') && result().includes('Reset to base'), 'Result actions: what is taken, Remove each side, Reset to base')
   await t.click('[data-cx="remove"][data-side="current"]')
   check(!result().includes('const price = 10') && result().includes('const price = 12'), 'Remove Current drops it from the Result')
   await t.click('[data-cx="resetResult"]')
   check(t.d.querySelector('[data-cx="nextUnhandled"]').textContent === '1 Conflict Remaining' && t.d.querySelector('.pane.result tr.unres'), 'Reset Result puts every conflict back')
-  await t.click('[data-cx="combine"][data-side="current"]'); await t.click('[data-cx="resetBase"]')
+  await t.click('input[data-cx="pick"][data-side="current"]'); await t.click('[data-cx="resetBase"]')
   await t.click('[data-cx="complete"]')
   check(t.calls.some(([n, i]) => n === 'scm.conflictWrite' && i.choices[0] === 'base'), 'Reset to base completes as the ancestor')
 
@@ -645,8 +650,55 @@ const stub = (path) => JSON.stringify({ v: 1, workspaceId: 'w1', hash: HASH, pat
   await t.click('[data-cx="more"]'); await t.click('#cmenu [data-cxm="base:off"]')
   await t.click('[data-cx="more"]'); await t.click('#cmenu [data-cxm="openBase"]')
   check(t.calls.some(([n, i]) => n === 'scm.conflictOpen' && i.base === true && i.path === 'src/price.ts'), 'Open Base File opens the ancestor in its own tab')
+  await t.click('[data-cx="more"]')
+  check(t.d.querySelector('#cmenu [data-cxm="combineAll"]').disabled, 'Accept All Combination is off when no conflict can be combined')
+  t.d.querySelector('#cmenu')?.remove()
+
+  // Edits to different lines of the ancestor: Accept Combination applies both, and says which goes first only when it matters.
+  combos = [{ incoming: ['const price = 12', 'const tax = 3'], current: ['const tax = 3', 'const price = 12'] }]
+  await t.open(JSON.stringify({ v: 1, workspaceId: 'w1', kind: 'conflict', path: 'src/price.ts', merge: true }))
+  check(t.d.querySelector('[data-cx="combine"][data-side="incoming"]')?.textContent === 'Accept Combination (Incoming First)', 'the order is named when the two orders differ')
+  await t.click('[data-cx="combine"][data-side="incoming"]')
+  const combined = [...t.d.querySelectorAll('.pane.result tr.mrow td.code')].map((c) => c.textContent).join('|')
+  check(combined === 'top|const price = 12|const tax = 3|bottom' && result().includes('(combined)'), 'Accept Combination shows the smart combination in the Result: ' + combined)
+  await t.click('[data-cx="complete"]')
+  check(t.calls.some(([n, i]) => n === 'scm.conflictWrite' && i.choices[0] === 'combine-incoming'), 'and Complete Merge asks the worker for the same combination')
+  combos = [{ incoming: ['const price = 12'], current: ['const price = 12'] }]
+  await t.open(JSON.stringify({ v: 1, workspaceId: 'w1', kind: 'conflict', path: 'src/price.ts', merge: true }))
+  check(t.d.querySelector('[data-cx="combine"][data-side="current"]')?.textContent === 'Accept Combination', 'and is plain Accept Combination when the order does not matter')
   await t.click('[data-cx="more"]'); await t.click('#cmenu [data-cxm="combineAll"]')
-  check(result().includes('const price = 12') && result().includes('const price = 10') && t.d.querySelector('[data-cx="complete"]'), 'Accept All Combination')
+  check(result().includes('(combined)') && t.d.querySelector('[data-cx="complete"]'), 'Accept All Combination combines what can be combined')
+
+  // The Result is editable inside a conflict: Escape drops the edit, Cmd+Enter keeps it as a Manual Resolution.
+  combos = [null]
+  await t.open(JSON.stringify({ v: 1, workspaceId: 'w1', kind: 'conflict', path: 'src/price.ts', merge: true }))
+  const edit = async (value, key) => {
+    t.d.querySelector('.pane.result tr[data-rb="0"] td.code').click(); await tick()
+    const ta = t.d.querySelector('textarea[data-cxedit="0"]')
+    if (!ta) return false
+    ta.value = value; ta.dispatchEvent(new t.d.defaultView.Event('input', { bubbles: true }))
+    ta.dispatchEvent(new t.d.defaultView.KeyboardEvent('keydown', { key, metaKey: key === 'Enter', bubbles: true })); await tick(); await tick()
+    return true
+  }
+  check(await edit('nope', 'Escape') && !t.d.querySelector('textarea[data-cxedit]') && t.d.querySelector('.pane.result tr.unres'), 'clicking a Result conflict edits it; Escape drops the edit')
+  await edit('const price = 13\nconst sale = true', 'Enter')
+  check(result().includes('Manual Resolution') && result().includes('const sale = true') && t.d.querySelector('[data-cx="complete"]') && !t.d.querySelector('input[data-cx="pick"]:checked'), 'Cmd+Enter keeps it: Manual Resolution, handled, no side ticked')
+  await key(false)
+  check(t.d.querySelector('.pane.result tr.unres') && !result().includes('Manual Resolution'), 'Cmd+Z takes the edit back')
+  await key(true)
+  await t.click('[data-cx="complete"]')
+  check(t.calls.some(([n, i]) => n === 'scm.conflictWrite' && JSON.stringify(i.choices[0]) === JSON.stringify({ lines: ['const price = 13', 'const sale = true'] })), 'Complete Merge writes the edited lines')
+
+  // As in VS Code, each input pane is that side's own file; Show Non-Conflicting Changes only tints its clean changes.
+  await t.open(JSON.stringify({ v: 1, workspaceId: 'w1', kind: 'conflict', path: 'src/price.ts', merge: true })); await tick()
+  const incPane = () => t.d.querySelector('.pane[data-pane="inc"]')
+  check(incPane().textContent.includes('export { price }') && incPane().querySelector('#minc-b0') && incPane().querySelector('input[data-cx="pick"]') && !t.d.querySelector('tr.nc-inc'),
+    'Incoming shows its own file by default, its conflict still actionable, with no non-conflicting tints')
+  check(t.d.querySelector('.pane[data-pane="cur"] #mcur-b0'), 'a side that cannot be lined up keeps the merged view')
+  await t.click('[data-cx="more"]'); await t.click('#cmenu [data-cxm="nonConflicting"]')
+  check(incPane().querySelector('tr.nc-inc')?.textContent.includes('export { price }') && !t.d.querySelector('tr.nc-cur')
+    && t.calls.some(([n, k, v]) => n === 'storage.set' && k === 'mergeNonConflicting' && v === true), 'Show Non-Conflicting Changes tints Incoming\'s clean change, and is remembered')
+  await t.click('[data-cx="more"]'); await t.click('#cmenu [data-cxm="nonConflicting"]')
 
   // Unknown ancestor (hand-edited, or merged differently): the actions that need it are off, never a silent delete.
   bases = [null]
@@ -667,7 +719,7 @@ const stub = (path) => JSON.stringify({ v: 1, workspaceId: 'w1', hash: HASH, pat
   t.d.body.dispatchEvent(new t.d.defaultView.KeyboardEvent('keydown', { key: '1', code: 'Digit1', altKey: true, bubbles: true })); await tick(); await tick()
   check(t.d.querySelector('input[data-cx="pick"][data-side="incoming"]').checked && t.d.querySelector('.pane.result tr.res-inc') && t.d.querySelector('.ruler i.hdl'), 'Alt+1 toggles Incoming on the focused conflict; its mark turns handled')
   await t.click('[data-cx="inline"]')
-  check(t.d.querySelector('.cx-banner').textContent.includes('Do you want to save the changes you made to price.ts?') && t.d.querySelector('[data-cx="leaveSave"]').textContent === 'Save' && t.d.querySelector('[data-cx="leaveDiscard"]').textContent === "Don't Save", 'leaving with choices asks Save / Don\'t Save, in VS Code\'s words')
+  check(t.d.querySelector('.cx-banner').textContent.includes('Do you want to keep the merge result of price.ts?') && t.d.querySelector('[data-cx="leaveSave"]').textContent === 'Save' && t.d.querySelector('[data-cx="leaveDiscard"]').textContent === "Don't Save", 'leaving with choices asks Save / Don\'t Save, in VS Code\'s words')
   await t.click('[data-cx="leaveDiscard"]')
   check(!t.d.querySelector('.mx') && t.d.querySelector('.lens') && !t.calls.some(([n, i]) => n === 'scm.conflictWrite' && i.choices[0] === 'incoming'), 'Don\'t Save goes back to the file, writing nothing')
   await t.click('[data-cx="merge"]'); await t.click('input[data-cx="pick"][data-side="current"]'); await t.click('[data-cx="inline"]')

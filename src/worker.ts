@@ -11,7 +11,7 @@ import { basename, delimiter, dirname, join, resolve, sep } from 'node:path'
 import type { ScmPrCompare, ScmStatus } from 'orca'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { assertSafeBranch, assertSafePaths, coded, parseStatus } from './git'
-import { hasMarkers, parseConflicts, resolve as resolveConflicts, type BlockBases, type ConflictBlock, type Side } from './conflicts'
+import { basesFromInputs, combination, hasMarkers, mapInput, parseConflicts, splitLines, resolve as resolveConflicts, type BlockBases, type Choice, type ConflictBlock, type ParsedFile, type Side } from './conflicts'
 import { avatarUrl, fetchAvatar } from './avatars'
 import { classifyGhError, defaultBody, defaultTitle, githubRepo, mapPr, mapPrDetail, mapTimeline, splitDiffByFile, TIMELINE_QUERY } from './github'
 import { claudeArgs, cleanMessage } from './commitMessage'
@@ -1902,7 +1902,8 @@ export default function activate(orca: OrcaWorkerApi): void {
    * re-merged block whose two sides are exactly its own. One that cannot be matched (edited by hand, or merged
    * differently) stays null, and every action that needs its base is turned off.
    */
-  async function blockBases(cwd: string, path: string, hash: string, blocks: ConflictBlock[]): Promise<BlockBases> {
+  async function blockBases(cwd: string, path: string, hash: string, parsed: ParsedFile): Promise<BlockBases> {
+    const blocks = parsed.blocks
     const own: BlockBases = blocks.map((b) => (b.ancestor !== null ? b.base : null))
     if (!blocks.length || own.every((b) => b)) return own
     const key = `${path}\0${hash}`
@@ -1933,6 +1934,11 @@ export default function activate(orca: OrcaWorkerApi): void {
           if (j >= 0 && candidates[j].ancestor !== null) { found[i] = candidates[j].base; from = j + 1 }
         })
       }
+      // Blocks no re-merge shaped the same way: the ancestor between the unchanged lines around them, if both sides agree.
+      if (found.some((b) => !b)) {
+        const inferred = basesFromInputs(parsed, splitLines(base ?? '').lines, splitLines(ours).lines, splitLines(theirs).lines)
+        blocks.forEach((_, i) => { if (!found[i]) found[i] = inferred[i] })
+      }
       if (basesCache.size > 20) basesCache.delete(basesCache.keys().next().value as string)
       basesCache.set(key, found)
       return found
@@ -1944,15 +1950,20 @@ export default function activate(orca: OrcaWorkerApi): void {
   async function readConflict(cwd: string, path: string) {
     const code = await conflictCode(cwd, path)
     const file = conflictTarget(cwd, path)
-    const base = { path, conflict: code, lines: [] as string[], blocks: [] as ConflictBlock[], bases: [] as BlockBases }
+    const base = { path, conflict: code, lines: [] as string[], blocks: [] as ConflictBlock[], bases: [] as BlockBases, combos: [] as ({ incoming: string[] | null; current: string[] | null } | null)[] }
     if (!existsSync(file)) return { ...base, hash: 'missing', unreadable: 'missing' as const }
     const buf = readFileSync(file)
     const hash = sha1(buf)
     if (buf.length > 5_000_000) return { ...base, hash, unreadable: 'large' as const }
     if (buf.subarray(0, 8000).includes(0)) return { ...base, hash, unreadable: 'binary' as const }
     const parsed = parseConflicts(buf.toString('utf8'))
-    const bases = code ? await blockBases(cwd, path, hash, parsed.blocks).catch(() => parsed.blocks.map(() => null)) : parsed.blocks.map(() => null)
-    return { ...base, hash, lines: parsed.lines, blocks: parsed.blocks, bases }
+    const bases = code ? await blockBases(cwd, path, hash, parsed).catch(() => parsed.blocks.map(() => null)) : parsed.blocks.map(() => null)
+    // Accept Combination is offered only where both sides' edits apply to the ancestor without overlapping.
+    const combos = parsed.blocks.map((b, i) => {
+      const incoming = combination(b, 'incoming', bases[i]), current = combination(b, 'current', bases[i])
+      return incoming || current ? { incoming, current } : null
+    })
+    return { ...base, hash, lines: parsed.lines, blocks: parsed.blocks, bases, combos }
   }
 
   /** Rewrites a conflicted file from its current text, refusing if it changed since the editor read it. */
@@ -1968,10 +1979,21 @@ export default function activate(orca: OrcaWorkerApi): void {
   }
 
   const SIDES = new Set(['current', 'incoming', 'both', 'both-incoming'])
-  /** `base` only where a block's ancestor is looked up first: the merge editor's Complete Merge. */
+  /** Sides that need a block's ancestor, which is looked up first: only the merge editor's Complete Merge sends them. */
+  const BASE_SIDES = new Set(['base', 'combine-incoming', 'combine-current'])
   const assertSide = (side: unknown, allowBase = false): Side => {
-    if (typeof side !== 'string' || !(SIDES.has(side) || (allowBase && side === 'base'))) throw coded('invalid_params', `Unknown side: ${String(side)}`)
+    if (typeof side !== 'string' || !(SIDES.has(side) || (allowBase && BASE_SIDES.has(side)))) throw coded('invalid_params', `Unknown side: ${String(side)}`)
     return side as Side
+  }
+  /** A merge editor choice: a side, or the Result's hand-edited lines for that block. */
+  const assertChoice = (c: unknown): Choice => {
+    if (c === null) return null
+    if (typeof c === 'object' && c && Array.isArray((c as { lines?: unknown }).lines)) {
+      const lines = (c as { lines: unknown[] }).lines
+      if (lines.length > 200_000 || lines.some((l) => typeof l !== 'string' || /[\r\n]/.test(l))) throw coded('invalid_params', 'Invalid edited lines.')
+      return { lines: lines as string[] }
+    }
+    return assertSide(c, true)
   }
 
   orca.panels.handle('scm.conflictRead', async ({ workspaceId, path }) => {
@@ -2033,22 +2055,26 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle('scm.conflictWrite', async ({ workspaceId, path, choices, hash, stage }) => {
     assertSafePaths([path])
     if (!Array.isArray(choices) || choices.length > 10_000) throw coded('invalid_params', 'Invalid choices.')
-    const picked = choices.map((c) => (c === null ? null : assertSide(c, true)))
+    const picked = choices.map(assertChoice)
     const cwd = await folder(workspaceId)
     // The ancestors are looked up here, from git, never taken from the editor; the hash check below pins the text.
     let bases: BlockBases | undefined
-    if (picked.includes('base')) {
+    if (picked.some((c) => typeof c === 'string' && BASE_SIDES.has(c))) {
       const file = conflictTarget(cwd, path)
       const buf = existsSync(file) ? readFileSync(file) : null
       if (buf && sha1(buf) === String(hash)) {
-        const blocks = parseConflicts(buf.toString('utf8')).blocks
-        bases = await blockBases(cwd, path, String(hash), blocks)
+        const parsedFile = parseConflicts(buf.toString('utf8'))
+        const blocks = parsedFile.blocks
+        bases = await blockBases(cwd, path, String(hash), parsedFile)
         if (picked.some((c, i) => c === 'base' && !bases?.[i])) throw coded('invalid_params', 'The common ancestor of that conflict is not known, so it cannot be reset to base.')
+        if (picked.some((c, i) => (c === 'combine-incoming' || c === 'combine-current') && !combination(blocks[i], c === 'combine-incoming' ? 'incoming' : 'current', bases?.[i]))) {
+          throw coded('invalid_params', 'The two sides of that conflict change the same lines, so they cannot be combined.')
+        }
       }
     }
     const undo = rewriteConflict(cwd, path, String(hash), (text) => {
       if (parseConflicts(text).blocks.length !== picked.length) throw coded('conflict', `${basename(path)} changed since it was shown. It has been reloaded; try again.`)
-      return resolveConflicts(text, picked, bases)
+      try { return resolveConflicts(text, picked, bases) } catch (e) { throw e instanceof RangeError ? coded('invalid_params', e.message) : e }
     })
     // Complete Merge: VS Code stages the result in the same step.
     if (stage) await git(cwd, ['add', '--', path])
@@ -2092,6 +2118,25 @@ export default function activate(orca: OrcaWorkerApi): void {
   })
 
   /** Compare Input With Base: what one side changed since the common ancestor, as a patch. */
+  /**
+   * Show Non-Conflicting Changes: each side's own file (stages 3 and 2) with the working file's conflicts found in
+   * it and its changes against the ancestor marked. A side is null when its file or the mapping is not available.
+   */
+  orca.panels.handle('scm.conflictInputs', async ({ workspaceId, path }) => {
+    assertSafePaths([path])
+    const cwd = await folder(workspaceId)
+    const file = conflictTarget(cwd, path)
+    if (!existsSync(file)) return { hash: 'missing', incoming: null, current: null }
+    const buf = readFileSync(file)
+    const hash = sha1(buf)
+    if (buf.length > 5_000_000 || buf.subarray(0, 8000).includes(0)) return { hash, incoming: null, current: null }
+    const parsed = parseConflicts(buf.toString('utf8'))
+    const [base, ours, theirs] = await Promise.all([stageText(cwd, path, 1), stageText(cwd, path, 2), stageText(cwd, path, 3)])
+    const baseLines = splitLines(base ?? '').lines
+    const view = (text: string | null, side: 'incoming' | 'current') => (text === null ? null : mapInput(parsed, side, splitLines(text).lines, baseLines))
+    return { hash, incoming: view(theirs, 'incoming'), current: view(ours, 'current') }
+  })
+
   orca.panels.handle('scm.conflictBaseDiff', async ({ workspaceId, path, side }) => {
     assertSafePaths([path])
     if (side !== 'current' && side !== 'incoming') throw coded('invalid_params', `Unknown side: ${String(side)}`)

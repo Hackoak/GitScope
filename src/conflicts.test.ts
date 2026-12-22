@@ -1,6 +1,6 @@
 // The conflict parser and resolver, against the shapes git writes.
 import { assert, test } from 'orca/testing'
-import { hasMarkers, parseConflicts, resolve } from './conflicts'
+import { combine, diffLines, hasMarkers, mapInput, parseConflicts, resolve } from './conflicts'
 
 const TWO = [
   'top',
@@ -53,4 +53,44 @@ test('spots markers with VS Code\'s own test, not a lone row of equals signs in 
   assert.ok(hasMarkers('a\n<<<<<<< HEAD\n'))
   assert.ok(hasMarkers('a\r\n=======\r\n'))
   assert.equal(hasMarkers('Title\n========\ntext <<<<<<<x\n'), false)
+})
+
+test('diffLines turns one list into the other, as hunks against the first', () => {
+  const a = ['a', 'b', 'c', 'd', 'e'], b = ['a', 'B', 'c', 'e', 'f']
+  const hunks = diffLines(a, b)!
+  const out: string[] = []
+  let at = 0
+  for (const h of hunks) { out.push(...a.slice(at, h.start), ...h.lines); at = h.end }
+  out.push(...a.slice(at))
+  assert.deepEqual(out, b)
+  assert.deepEqual(diffLines(a, a), [])
+  assert.deepEqual(diffLines([], ['x']), [{ start: 0, end: 0, lines: ['x'] }])
+})
+
+test('combine applies both sides to the ancestor, and refuses edits that overlap, as VS Code\'s smart combination', () => {
+  const base = ['one', 'two', 'three']
+  // Different lines changed: both edits land.
+  assert.deepEqual(combine(base, ['ONE', 'two', 'three'], ['one', 'two', 'THREE']), ['ONE', 'two', 'THREE'])
+  // The same line changed both ways: not combinable.
+  assert.equal(combine(base, ['one', 'TWO', 'three'], ['one', 'deux', 'three']), null)
+  // Both insert at the same place: allowed, and the first side's insertion comes first (order is relevant).
+  assert.deepEqual(combine(base, ['one', 'a', 'two', 'three'], ['one', 'b', 'two', 'three']), ['one', 'a', 'b', 'two', 'three'])
+  assert.deepEqual(combine(base, ['one', 'b', 'two', 'three'], ['one', 'a', 'two', 'three']), ['one', 'b', 'a', 'two', 'three'])
+})
+
+test('Complete Merge writes a combination and hand-edited lines, and refuses a combination that cannot be made', () => {
+  const text = ['<<<<<<< HEAD', 'one', 'TWO', '||||||| base', 'one', 'two', '=======', 'ONE', 'two', '>>>>>>> topic', 'mid',
+    '<<<<<<< HEAD', 'x1', '||||||| base', 'x', '=======', 'x2', '>>>>>>> topic', ''].join('\n')
+  assert.equal(resolve(text, ['combine-incoming', { lines: ['edited', 'by hand'] }]), 'ONE\nTWO\nmid\nedited\nby hand\n')
+  assert.throws(() => resolve(text, [null, 'combine-current']), /cannot be combined/)
+})
+
+test('mapInput finds a conflict whose side is empty, and refuses a file that does not line up', () => {
+  // Incoming deleted the conflicting line; main also changed `a` cleanly, which Incoming's own file does not have.
+  const file = parseConflicts(['A main', '<<<<<<< HEAD', 'x main', '=======', '>>>>>>> topic', 'z', ''].join('\n'))
+  const view = mapInput(file, 'incoming', ['a', 'z', 'tail'], ['a', 'x', 'z'])!
+  assert.deepEqual(view.blocks, [[1, 1]])
+  // Its deletion of x is the conflict; adding `tail` is its own clean change.
+  assert.deepEqual(view.changes, [[2, 3]])
+  assert.equal(mapInput(file, 'current', ['something', 'else'], ['a', 'x', 'z']), null)
 })

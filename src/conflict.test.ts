@@ -439,3 +439,89 @@ test('Compare with Merge Base finds the branch\'s base branch the way VS Code do
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('Accept Combination applies both sides to the ancestor where they touch different lines, and edited lines are written as given', async () => {
+  // Neighbouring lines changed on each side: git calls it a conflict, VS Code's smart combination takes both.
+  const dir = diverged({ 'a.txt': 'top\na\nb\nbottom\n' }, { 'a.txt': 'top\nA main\nb\nbottom\n' }, [{ 'a.txt': 'top\na\nB topic\nbottom\n' }])
+  try {
+    const worker = await mount(dir)
+    const w = { workspaceId: 'w1' }
+    await worker.request('scm.branchAction', { ...w, action: 'merge', name: 'topic' })
+    let file = await worker.request('scm.conflictRead', { ...w, path: 'a.txt' })
+    assert.equal(file.blocks.length, 1)
+    assert.deepEqual(file.combos, [{ incoming: ['A main', 'B topic'], current: ['A main', 'B topic'] }])
+    const combined = await worker.request('scm.conflictWrite', { ...w, path: 'a.txt', choices: ['combine-incoming'], hash: file.hash })
+    assert.equal(readFileSync(join(dir, 'a.txt'), 'utf8'), 'top\nA main\nB topic\nbottom\n')
+
+    // Back to the conflict, then a hand edit from the Result.
+    await worker.request('scm.conflictRestore', { ...w, path: 'a.txt', text: combined.undo, hash: combined.hash })
+    file = await worker.request('scm.conflictRead', { ...w, path: 'a.txt' })
+    await assert.rejects(worker.request('scm.conflictWrite', { ...w, path: 'a.txt', choices: [{ lines: ['bad\nline'] }], hash: file.hash }), /Invalid edited lines/)
+    await worker.request('scm.conflictWrite', { ...w, path: 'a.txt', choices: [{ lines: ['by', 'hand'] }], hash: file.hash, stage: true })
+    assert.equal(readFileSync(join(dir, 'a.txt'), 'utf8'), 'top\nby\nhand\nbottom\n')
+    await worker.deactivate()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('a conflict whose sides change the same line cannot be combined, and the worker refuses to', async () => {
+  const dir = diverged({ 'a.txt': 'base\n' }, { 'a.txt': 'main\n' }, [{ 'a.txt': 'topic\n' }])
+  try {
+    const worker = await mount(dir)
+    const w = { workspaceId: 'w1' }
+    await worker.request('scm.branchAction', { ...w, action: 'merge', name: 'topic' })
+    const file = await worker.request('scm.conflictRead', { ...w, path: 'a.txt' })
+    assert.deepEqual(file.combos, [null])
+    await assert.rejects(worker.request('scm.conflictWrite', { ...w, path: 'a.txt', choices: ['combine-current'], hash: file.hash }), /cannot be combined/)
+    await worker.deactivate()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('Show Non-Conflicting Changes: each side\'s own file, its conflict found in it, and its clean changes marked', async () => {
+  const dir = cleanAroundConflict()
+  try {
+    const worker = await mount(dir)
+    const w = { workspaceId: 'w1' }
+    await worker.request('scm.branchAction', { ...w, action: 'merge', name: 'topic' })
+    const file = await worker.request('scm.conflictRead', { ...w, path: 'a.txt' })
+    const inputs = await worker.request('scm.conflictInputs', { ...w, path: 'a.txt' })
+    assert.equal(inputs.hash, file.hash)
+    // Incoming is topic's file: its own FIVE change, not main's ONE.
+    assert.deepEqual(inputs.incoming!.lines, ['one', 'two', 'three topic', 'four', 'FIVE (topic)'])
+    assert.deepEqual(inputs.incoming!.blocks, [[2, 3]])
+    assert.deepEqual(inputs.incoming!.changes, [[4, 5]])
+    const inc = inputs.incoming!
+    assert.deepEqual(inc.lines.slice(inc.blocks[0][0], inc.blocks[0][1]), file.blocks[0].incoming)
+    assert.deepEqual(inputs.current!.lines, ['ONE (main)', 'two', 'three main', 'four', 'five'])
+    assert.deepEqual(inputs.current!.changes, [[0, 1]])
+    const cur = inputs.current!
+    assert.deepEqual(cur.lines.slice(cur.blocks[0][0], cur.blocks[0][1]), file.blocks[0].current)
+    await worker.deactivate()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('a block git\'s diff3 re-merge shapes differently still gets its ancestor, from the lines around it on both sides', async () => {
+  const base = 'import { tax } from "./tax"\n\nexport function total(items) {\n  const sum = items.reduce((a, b) => a + b, 0)\n  const shipping = 5\n  return sum + shipping + tax(sum)\n}\n\nexport const currency = "USD"\n\nexport const locale = "en-US"\n'
+  const main = base.replace('a + b, 0', 'a + b.price, 0').replace('}\n\n', '}\nexport const minOrder = 10\n\n').replace('en-US', 'en-GB')
+  const topic = base.replace('{ tax }', '{ tax, rate }').replace('shipping = 5', 'shipping = 0').replace('}\n\n', '}\nexport const freeShipping = true\n\n')
+  const dir = diverged({ 'cart.ts': base }, { 'cart.ts': main }, [{ 'cart.ts': topic }])
+  try {
+    const worker = await mount(dir)
+    const w = { workspaceId: 'w1' }
+    await worker.request('scm.branchAction', { ...w, action: 'merge', name: 'topic' })
+    const file = await worker.request('scm.conflictRead', { ...w, path: 'cart.ts' })
+    assert.equal(file.blocks.length, 1)
+    assert.deepEqual(file.bases[0], ['  const sum = items.reduce((a, b) => a + b, 0)', '  const shipping = 5', '  return sum + shipping + tax(sum)', '}'])
+    // Both add a line after the function: combinable, and the order decides which comes first.
+    assert.deepEqual(file.combos[0]!.incoming!.slice(-2), ['export const freeShipping = true', 'export const minOrder = 10'])
+    assert.deepEqual(file.combos[0]!.current!.slice(-2), ['export const minOrder = 10', 'export const freeShipping = true'])
+    await worker.deactivate()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

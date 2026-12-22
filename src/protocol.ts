@@ -39,6 +39,11 @@ declare module 'orca' {
     blocks: ScmConflictBlock[]
     /** Each block's common-ancestor lines (from git's stage 1), or null where they could not be worked out. */
     bases: (string[] | null)[]
+    /**
+     * VS Code's smart Accept Combination per block: both sides' edits applied to the ancestor, each side's edit
+     * first. Null (for the block, or for one order) where the edits overlap and it is not offered.
+     */
+    combos: ({ incoming: string[] | null; current: string[] | null } | null)[]
     /** Why there is no text to show: a binary or very large file, or one side deleted it. */
     unreadable?: 'binary' | 'large' | 'missing'
   }
@@ -613,7 +618,14 @@ declare module 'orca' {
     'scm.conflictSides': { input: { workspaceId: string; path: string }; output: { current: ScmConflictSide | null; incoming: ScmConflictSide | null } }
     /** The merge editor's Complete Merge: one choice per block (null keeps its markers), then optionally staged. */
     'scm.conflictWrite': {
-      input: { workspaceId: string; path: string; choices: ('current' | 'incoming' | 'both' | 'both-incoming' | 'base' | null)[]; hash: string; stage?: boolean }
+      input: {
+        workspaceId: string
+        path: string
+        /** A side, or `{lines}`: the block's text as edited in the Result. */
+        choices: ('current' | 'incoming' | 'both' | 'both-incoming' | 'base' | 'combine-incoming' | 'combine-current' | { lines: string[] } | null)[]
+        hash: string
+        stage?: boolean
+      }
       output: ScmConflictEdit
     }
     /** Accept All Current / Incoming on whole files, from the Merge Changes list. Files without markers are left alone. */
@@ -625,6 +637,18 @@ declare module 'orca' {
     'scm.conflictOpen': { input: { workspaceId: string; path: string; merge?: boolean; base?: boolean }; output: { opened: true } }
     /** The common ancestor's text, for Show Base and Open Base File; null with why when there is none to show. */
     'scm.conflictBase': { input: { workspaceId: string; path: string }; output: { text: string | null; reason?: 'resolved' | 'added' | 'unreadable' } }
+    /**
+     * Show Non-Conflicting Changes: each side's own file (git's stages 3 and 2), where each conflict sits in it
+     * ([start, end) per block) and its changes against the ancestor outside the conflicts. Null where not available.
+     */
+    'scm.conflictInputs': {
+      input: { workspaceId: string; path: string }
+      output: {
+        hash: string
+        incoming: { lines: string[]; blocks: [number, number][]; changes: [number, number][] } | null
+        current: { lines: string[]; blocks: [number, number][]; changes: [number, number][] } | null
+      }
+    }
     /** Compare Input With Base: one side's changes since the common ancestor, as a patch. */
     'scm.conflictBaseDiff': { input: { workspaceId: string; path: string; side: 'current' | 'incoming' }; output: { text: string; truncated: boolean; noBase: boolean } }
     /** VS Code's Compare with Merge Base on a commit: the current branch's base branch against that commit. */
