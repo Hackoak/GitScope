@@ -59,6 +59,7 @@ Short imperative subject, for example `Create PR: searchable branch dropdowns`. 
 
 1. Update `version` in `orca-plugin.json` and `package.json`, and the changelog.
 2. Commit, then `git tag -a vX.Y.Z -m vX.Y.Z && git push origin main vX.Y.Z`.
-3. The Orca plugin directory lists the newest `vX.Y.Z` tag within about an hour. `orca.dev/plugins/Hackoak/GitScope` shows its status.
+3. The Release workflow publishes the GitHub release, using that version's changelog section as the notes.
+4. The Orca plugin directory lists the newest `vX.Y.Z` tag within about an hour. `orca.dev/plugins/Hackoak/GitScope` shows its status.
 
 The directory pins a release to its commit and a hash of its files, so never move a tag; publish a new version instead.
