@@ -1,5 +1,7 @@
 // The conflict parser and resolver, against the shapes git writes.
 import { assert, test } from 'orca/testing'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { combine, diffLines, hasMarkers, mapInput, parseConflicts, resolve } from './conflicts'
 
 const TWO = [
@@ -93,4 +95,25 @@ test('mapInput finds a conflict whose side is empty, and refuses a file that doe
   // Its deletion of x is the conflict; adding `tail` is its own clean change.
   assert.deepEqual(view.changes, [[2, 3]])
   assert.equal(mapInput(file, 'current', ['something', 'else'], ['a', 'x', 'z']), null)
+})
+
+test('the inline editor marks conflicts exactly as the worker parses them', () => {
+  // The editor re-scans the text as it is typed, with its own copy of parseConflicts: both must agree on every shape.
+  const html = readFileSync(join(process.cwd(), 'editor', 'commit-diff.html'), 'utf8')
+  const mark = html.match(/const CX_MARK = \{[^}]*\}/)![0]
+  const fn = html.slice(html.indexOf('function cxParseMarkers('), html.indexOf('\nconst cxInline'))
+  const editorParse = new Function(`${mark}\n${fn}\nreturn cxParseMarkers`)() as (lines: string[]) => unknown[]
+  const shapes = [
+    TWO,
+    ['a', '<<<<<<< HEAD', 'x', '||||||| base', 'o', '=======', 'y', '>>>>>>> b', 'z'].join('\n'),
+    ['<<<<<<< HEAD', 'x', '<<<<<<< again', '=======', 'y', '>>>>>>> b'].join('\n'),
+    ['<<<<<<< HEAD', 'x', '>>>>>>> b', '<<<<<<< HEAD', '', '=======', '', '>>>>>>> c'].join('\n'),
+    ['# Title', '=======', 'text'].join('\n'),
+    ['<<<<<<< HEAD', '=======', '>>>>>>> b'].join('\n'),
+    ''
+  ]
+  for (const text of shapes) {
+    const worker = parseConflicts(text)
+    assert.deepEqual(JSON.parse(JSON.stringify(editorParse(worker.lines))), JSON.parse(JSON.stringify(worker.blocks)), text)
+  }
 })

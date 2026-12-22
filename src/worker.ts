@@ -1963,7 +1963,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       const incoming = combination(b, 'incoming', bases[i]), current = combination(b, 'current', bases[i])
       return incoming || current ? { incoming, current } : null
     })
-    return { ...base, hash, lines: parsed.lines, blocks: parsed.blocks, bases, combos }
+    return { ...base, hash, lines: parsed.lines, eol: parsed.eol, finalEol: parsed.finalEol, blocks: parsed.blocks, bases, combos }
   }
 
   /** Rewrites a conflicted file from its current text, refusing if it changed since the editor read it. */

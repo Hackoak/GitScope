@@ -289,6 +289,9 @@ test('the conflict editor reads blocks, accepts one side of one block and keeps 
     let file = await worker.request('scm.conflictRead', { ...w, path: 'a.txt' })
     assert.equal(file.blocks.length, 1)
     assert.deepEqual([file.blocks[0].current, file.blocks[0].incoming, file.blocks[0].currentLabel, file.blocks[0].incomingLabel], [['three main'], ['three topic'], 'HEAD', 'topic'])
+    // The inline editor joins its lines with these when it saves typed text.
+    assert.equal(file.eol, '\n')
+    assert.equal(file.finalEol, true)
 
     // A stale hash (the file changed after it was shown) is refused, and nothing is written.
     assert.equal(await code(worker.request('scm.conflictApply', { ...w, path: 'a.txt', which: 0, side: 'incoming', hash: 'stale' })), 'conflict')
@@ -309,6 +312,11 @@ test('the conflict editor reads blocks, accepts one side of one block and keeps 
     const redone = await worker.request('scm.conflictRestore', { ...w, path: 'a.txt', text: undone.undo, hash: undone.hash })
     assert.deepEqual(redone.blocks, [])
     assert.equal(redone.undo, withMarkers)
+    // A CRLF file with no final newline reads back as such, so the editor writes the same bytes.
+    const crlf = await worker.request('scm.conflictRestore', { ...w, path: 'a.txt', text: 'x\r\n<<<<<<< HEAD\r\na\r\n=======\r\nb\r\n>>>>>>> topic', hash: redone.hash })
+    assert.deepEqual([crlf.eol, crlf.finalEol, crlf.lines.length, crlf.blocks.length], ['\r\n', false, 6, 1])
+    assert.equal(await code(worker.request('scm.conflictRestore', { ...w, path: 'a.txt', text: 'y', hash: redone.hash })), 'conflict')
+    await worker.request('scm.conflictRestore', { ...w, path: 'a.txt', text: 'ONE (main)\ntwo\nthree main\nthree topic\nfour\nFIVE (topic)\n', hash: crlf.hash })
 
     // Each side's commit and ref, and the last commit that changed the file there (Previous / Next Revision).
     const sides = await worker.request('scm.conflictSides', { ...w, path: 'a.txt' })

@@ -333,6 +333,27 @@
   .lens { font: 11.5px var(--orca-font-sans, system-ui, sans-serif); color: var(--dim); white-space: normal; }
   .lens button { color: var(--dim); padding: 0; } .lens button:hover { color: var(--orca-primary, #3794ff); text-decoration: underline; }
   .lens .sep { margin: 0 6px; opacity: .6; }
+  /* The inline view's editor: the text box over the conflict colours, with the CodeLens and tags after the marker lines. */
+  .ced { display: flex; font: 12px/19px var(--mono); margin: 4px 0 40px; }
+  .ced-gut { margin: 0; width: 52px; flex: none; box-sizing: border-box; padding: 0 8px 0 0; text-align: right; color: var(--dim); opacity: .75; user-select: none; font: inherit; white-space: pre; }
+  .ced-body { position: relative; flex: 1; min-width: 0; overflow-x: auto; overflow-y: hidden; }
+  .ced-layer { position: absolute; left: 0; top: 0; pointer-events: none; }
+  .ced-bands { z-index: 0; } .ced-lens { z-index: 2; }
+  .ced-bands .band { position: absolute; left: 0; right: 0; }
+  .band.cur-h { background: var(--cur-h); } .band.cur { background: var(--cur-b); }
+  .band.inc-h { background: var(--inc-h); } .band.inc { background: var(--inc-b); }
+  .band.anc-h { background: var(--anc-h); } .band.anc { background: var(--anc-b); }
+  .band.split { background: color-mix(in srgb, var(--orca-foreground) 6%, var(--orca-background)); }
+  .band.cur-h, .band.inc-h, .band.anc-h { box-shadow: inset 0 1px 0 color-mix(in srgb, var(--orca-foreground) 18%, transparent), inset 0 -1px 0 color-mix(in srgb, var(--orca-foreground) 18%, transparent); }
+  .band.sel { box-shadow: inset 2px 0 0 var(--orca-primary, #3794ff); }
+  .ced-ta { position: relative; z-index: 1; display: block; box-sizing: border-box; min-width: 100%; margin: 0; padding: 0 10px; border: 0; outline: none; resize: none;
+    overflow: hidden; white-space: pre; overflow-wrap: normal; tab-size: 4; background: transparent; color: var(--orca-foreground); caret-color: var(--orca-foreground); font: inherit; }
+  .ced-ta::selection { background: color-mix(in srgb, var(--orca-primary, #3794ff) 35%, transparent); }
+  .ced-lens .ln { position: absolute; height: 19px; display: flex; align-items: center; gap: 10px; white-space: nowrap; }
+  .ced-lens .tag { font: italic 12px var(--mono); }
+  .ced-lens .lens button { pointer-events: auto; }
+  .cx-peek { position: fixed; left: 12px; right: 18px; bottom: 12px; z-index: 5; max-height: 45vh; overflow: auto; background: var(--orca-background); border-radius: 6px; box-shadow: 0 6px 24px rgba(0,0,0,.25); }
+  .cx-peek .cx-cmp { margin: 0; }
   .cx-cmp { margin: 4px 0 10px; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; font-family: var(--orca-font-sans, system-ui, sans-serif); white-space: normal; }
   .cx-cmp .h { display: flex; align-items: center; gap: 8px; padding: 4px 10px; font-size: 12px; background: var(--hover); border-bottom: 1px solid var(--line); }
   .cx-cmp .h .grow { flex: 1; }
@@ -899,6 +920,7 @@ function render() {
     const ta0 = app.querySelector('textarea[data-cxedit]')
     const caret = ta0 && document.activeElement === ta0 ? [ta0.selectionStart, ta0.selectionEnd] : null
     state.cx.pendingRender = false
+    if (cxInline()) { cxRenderInline(app); return }
     app.innerHTML = cxHTML()
     app.querySelectorAll('.pb').forEach((el, k) => { if (panes[k] !== undefined) el.scrollTop = panes[k] })
     const ta = caret && app.querySelector('textarea[data-cxedit]')
@@ -1026,6 +1048,8 @@ async function act(fn, done) {
 
 async function show(stub) {
   const same = stub.kind === 'pr' && state.stub && state.stub.kind === 'pr' && state.stub.number === stub.number && state.stub.workspaceId === stub.workspaceId && state.pr
+  // Edits typed in the file being left are written first, under that file's own path and workspace.
+  if (state.cx && state.cx.saveTimer && state.stub) cxSaveNow({ ws: state.stub.workspaceId, path: state.stub.path, token: state.token })
   const token = ++state.token
   state.stub = stub
   if (same) { try { await fetchPr(token); render() } catch (e) { state.notice = { error: true, text: errText(e) }; render() } return }
@@ -1312,7 +1336,8 @@ const cxIcon = {
 }
 // undo / redo: inline view, texts the worker returned (exact bytes to write back); merge view, snapshots of the ticks.
 const freshCx = () => ({ file: null, sel: 0, editing: null, draft: '', pendingRender: false, compare: {}, ask: null, busy: false, picks: [], mfocus: 0, done: null, sides: null, undo: [], redo: [], mundo: [], mredo: [],
-  baseText: undefined, baseDiff: {}, cmpBase: { incoming: false, current: false } })
+  baseText: undefined, baseDiff: {}, cmpBase: { incoming: false, current: false },
+  text: null, saved: null, parsed: null, saveTimer: null, saving: null, stale: false, peek: null, writes: 0, inflight: 0, wroteHash: null })
 // Merge editor view choices and VS Code's merge-conflict.autoNavigateNextConflict, kept across tabs.
 const cxPrefs = { baseView: 'off', autoNext: false, layout: 'mixed', nonConflicting: false }
 Promise.resolve(orca.storage.get('mergeNonConflicting')).then((v) => { if (v === true) { cxPrefs.nonConflicting = true; if (state.stub && state.stub.kind === 'conflict') render() } }).catch(() => {})
@@ -1409,6 +1434,17 @@ function cxHistory(redo) {
     render(); cxReveal()
     return
   }
+  if (cxInline()) {
+    // The inline view is a text editor: its own Undo / Redo, which also takes back an accepted change.
+    const ta = document.querySelector('textarea[data-ced]')
+    if (!ta) return
+    ta.focus({ preventScroll: true })
+    const ro = ta.readOnly
+    ta.readOnly = false
+    try { document.execCommand(redo ? 'redo' : 'undo', false) } catch { /* nothing to undo */ }
+    ta.readOnly = ro
+    return
+  }
   const from = redo ? c.redo : c.undo, to = redo ? c.undo : c.redo
   if (!from.length || !c.file) return
   const text = from[from.length - 1]
@@ -1453,10 +1489,11 @@ function cxTakeFile(side) {
 }
 
 function cxGo(dir) {
-  const n = state.cx.file ? state.cx.file.blocks.length : 0
+  const n = state.cx.file ? cxBlocks().length : 0
   if (!n) return
   // Wraps around at either end, as VS Code's Next / Previous Conflict do.
-  state.cx.sel = (state.cx.sel + dir + n) % n
+  state.cx.sel = (Math.min(state.cx.sel, n - 1) + dir + n) % n
+  if (cxInline()) { cedCaretTo(state.cx.sel); cedDecorate(); cxInlineChrome(); cxReveal(); return }
   render()
   cxReveal()
 }
@@ -1468,6 +1505,13 @@ function cxReveal() {
       const box = row && row.closest('.pb')
       if (row && box) box.scrollTop = Math.max(0, row.offsetTop - 40)
     }
+    return
+  }
+  if (cxInline()) {
+    const ta = document.querySelector('textarea[data-ced]'), b = cxBlocks()[state.cx.sel]
+    if (!ta || !b) return
+    const top = ta.getBoundingClientRect().top + window.scrollY + b.start * CED_LH
+    window.scrollTo(0, Math.max(0, top - window.innerHeight / 3))
     return
   }
   const row = document.getElementById('cx-b' + state.cx.sel)
@@ -1537,7 +1581,7 @@ function cxCompareHTML(i, b) {
 
 /* -- the bar shared by both views -- */
 function cxBarHTML(merge) {
-  const f = state.cx.file, n = f ? f.blocks.length : 0, busy = state.cx.busy
+  const f = state.cx.file, n = f ? cxBlocks().length : 0, busy = state.cx.busy
   const kind = f && f.conflict ? `<span class="cx-kind" title="Conflict: ${esc(CX_KINDS[f.conflict] || f.conflict)}">Conflict: ${esc(CX_KINDS[f.conflict] || f.conflict)}</span>` : ''
   const count = !f ? '' : n ? `<span class="count">${merge ? '' : `Conflict ${state.cx.sel + 1} of `}${n}${merge ? (n === 1 ? ' conflict' : ' conflicts') : ''}</span>` : `<span class="count done">No conflicts</span>`
   const nav = `<button class="ib" data-cx="prev" title="Previous Conflict (Shift+F7)" ${n ? '' : 'disabled'}>${cxIcon.up}</button><button class="ib" data-cx="next" title="Next Conflict (F7)" ${n ? '' : 'disabled'}>${cxIcon.down}</button>`
@@ -1585,7 +1629,7 @@ function cxStateBanner() {
     const them = f.conflict === 'UD'
     return `<div class="cx-banner"><span class="grow">${them ? 'The incoming side deleted this file; this branch changed it.' : 'This branch deleted this file; the incoming side changed it.'} Mark it as resolved to choose whether to keep it.</span><button class="btn primary" data-cx="stage" ${state.cx.busy ? 'disabled' : ''}>Mark as Resolved</button></div>`
   }
-  if (!f.unreadable && !f.blocks.length) return `<div class="cx-banner ok"><span class="grow">No conflict markers are left. Mark the file as resolved to stage it.</span><button class="btn primary" data-cx="stage">Mark as Resolved</button></div>`
+  if (!f.unreadable && !cxBlocks().length) return `<div class="cx-banner ok"><span class="grow">No conflict markers are left. Mark the file as resolved to stage it.</span><button class="btn primary" data-cx="stage">Mark as Resolved</button></div>`
   return ''
 }
 
@@ -1600,36 +1644,306 @@ function cxUnreadableHTML() {
   return ''
 }
 
-/* -- inline view: the file with its markers, decorated -- */
+/* -- inline view: the file itself, editable, as VS Code's text editor with its merge-conflict decorations --
+   One textarea holds the whole file, so typing, selecting across lines and Cmd+Z behave as in any editor. The
+   conflict colours are drawn behind it and the CodeLens actions in front of it, both placed by line. Accepting a
+   change is an edit like any other (so Undo takes it back), and edits are saved to the file shortly after typing
+   stops: Orca gives a plugin tab no chance to ask before it closes, so nothing is left unsaved for long. */
+const CED_LH = 19
+const CED_SAVE_MS = 600
+/** Past this many lines the browser's text box gets slow to type in: such a file is read-only here (Accept still works). */
+const CED_MAX_LINES = 20000
+const CX_MARK = { start: '<<<<<<<', ancestor: '|||||||', split: '=======', end: '>>>>>>>' }
+
+/** The worker's parseConflicts, line for line, so what this view marks is what the worker resolves. */
+function cxParseMarkers(lines) {
+  const blocks = []
+  let open = null
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]
+    if (line.trim() === '') continue
+    if (line.startsWith(CX_MARK.start)) {
+      // A nested or unterminated start: VS Code stops scanning, and so does this.
+      if (open) { open = null; break }
+      open = { start: i, ancestor: null, splitter: null, currentLabel: line.slice(CX_MARK.start.length).trim() }
+    } else if (open && line.startsWith(CX_MARK.ancestor) && open.splitter === null && open.ancestor === null) {
+      open.ancestor = i
+    } else if (open && line === CX_MARK.split && open.splitter === null) {
+      open.splitter = i
+    } else if (open && line.startsWith(CX_MARK.end)) {
+      if (open.splitter === null) { open = null; continue }
+      const currentEnd = open.ancestor === null ? open.splitter : open.ancestor
+      blocks.push({ start: open.start, end: i, splitter: open.splitter, ancestor: open.ancestor, currentLabel: open.currentLabel,
+        incomingLabel: line.slice(CX_MARK.end.length).trim(), current: lines.slice(open.start + 1, currentEnd),
+        base: open.ancestor === null ? [] : lines.slice(open.ancestor + 1, open.splitter), incoming: lines.slice(open.splitter + 1, i) })
+      open = null
+    }
+  }
+  return blocks
+}
+
+const cxInline = () => !!(state.stub && state.stub.kind === 'conflict' && !state.stub.merge && !state.stub.base && state.cx.file && !state.cx.file.unreadable)
+/** The text as the inline view holds it: the file's lines joined by \n (the file's own line ending goes back on save). */
+const cxDiskLines = () => state.cx.file.lines.join('\n')
+/** The edited text, parsed (cached per text). */
+function cedParsed() {
+  const c = state.cx
+  if (!c.parsed || c.parsed.text !== c.text) { const lines = c.text.split('\n'); c.parsed = { text: c.text, lines, blocks: cxParseMarkers(lines) } }
+  return c.parsed
+}
+/** The conflicts the bar and keys work on: the edited text's in the inline view, the file's in the merge editor. */
+const cxBlocks = () => (cxInline() ? cedParsed().blocks : state.cx.file ? state.cx.file.blocks : [])
+const cxDirty = () => state.cx.text !== null && state.cx.text !== state.cx.saved
+
+/** Takes the file's text unless there are edits of its own not saved yet. */
+function cxSyncText() {
+  const c = state.cx, disk = cxDiskLines()
+  // The file as this view last wrote it keeps the text box as it is (its caret, undo, and a final empty line).
+  if (c.text === null || (!cxDirty() && !c.saveTimer && c.saved !== disk && c.file.hash !== c.wroteHash)) {
+    c.text = disk; c.saved = disk
+    // How the text box maps back to bytes, fixed when the text comes from disk: one save must not change the next.
+    c.fmt = { eol: c.file.eol || '\n', finalEol: c.file.finalEol !== false }
+  }
+}
+
+function cedLineAt(text, offset) { let n = 0; for (let k = text.indexOf('\n'); k !== -1 && k < offset; k = text.indexOf('\n', k + 1)) n++; return n }
+function cedOffsetOf(lines, line) { let o = 0; for (let k = 0; k < line && k < lines.length; k++) o += lines[k].length + 1; return o }
+
+let cedCh = 0
+/** Where text ends on a line, in px from the textarea's left edge: a monospace cell per character, tabs to stops of 4. */
+function cedTextWidth(ta, text) {
+  if (!cedCh) {
+    const m = document.createElement('span')
+    m.style.cssText = 'position:absolute;visibility:hidden;white-space:pre;font:inherit'
+    m.textContent = 'x'.repeat(100)
+    ta.parentNode.appendChild(m)
+    cedCh = m.offsetWidth / 100
+    m.remove()
+  }
+  let col = 0
+  for (const ch of text) col += ch === '\t' ? 4 - (col % 4) : ch.codePointAt(0) > 0x2e80 ? 2 : 1
+  return col * (cedCh || 7.2)
+}
+
 function cxInlineHTML() {
   const f = state.cx.file
   if (f.unreadable) return cxBarHTML(false) + cxAskHTML() + cxStateBanner() + cxUnreadableHTML()
-  const blockAt = new Map(f.blocks.map((b, i) => [b.start, i]))
-  const rows = []
-  const lineRow = (no, text, cls, extra = '') => `<tr class="${cls}"><td class="no">${no + 1}</td><td class="code">${esc(text) || ' '}${extra}</td></tr>`
-  for (let n = 0; n < f.lines.length; n++) {
-    const i = blockAt.get(n)
-    if (i === undefined) { rows.push(lineRow(n, f.lines[n], '')); continue }
-    const b = f.blocks[i], sel = i === state.cx.sel ? ' sel' : '', dis = state.cx.busy ? 'disabled' : ''
-    rows.push(`<tr class="lens" id="cx-b${i}"><td class="no"></td><td class="code"><div class="lens">` +
+  return '<div id="cx-top"></div><div id="cx-ed"></div><div id="cx-peek"></div>'
+}
+
+/** The top of the inline view (bar, questions, the file's state) and the Compare Changes card. */
+function cxInlineChrome() {
+  const top = document.getElementById('cx-top'), peek = document.getElementById('cx-peek')
+  state.cx.drawnN = cxBlocks().length
+  // A banner coming or going moves the editor down the page, so its marks on the right edge are placed again.
+  const ed = document.getElementById('cx-ed')
+  if (ed) ed.dataset.sig = ''
+  const big = cedParsed().lines.length > CED_MAX_LINES
+    ? `<div class="cx-banner"><span class="grow">This file is too long to type in here (over ${CED_MAX_LINES.toLocaleString('en-US')} lines). The Accept links still work; to edit the text, open it in Orca's editor.</span><button class="btn" data-cx="openFile">Open File</button></div>` : ''
+  if (top) top.innerHTML = cxBarHTML(false) + cxAskHTML() + cxStaleHTML() + big + cxStateBanner()
+  if (peek) {
+    const blocks = cxBlocks(), i = state.cx.peek
+    peek.innerHTML = i !== null && i !== undefined && blocks[i] ? `<div class="cx-peek">${cxCompareHTML(i, blocks[i])}</div>` : ''
+  }
+}
+
+/** Draws (or keeps) the inline editor. The textarea is never rebuilt for a re-render, which would lose its caret and undo. */
+function cxRenderInline(app) {
+  cxSyncText()
+  const key = state.token + '\0' + cxPath()
+  let ed = document.getElementById('cx-ed')
+  if (!ed || ed.dataset.key !== key) {
+    app.innerHTML = cxInlineHTML()
+    ed = document.getElementById('cx-ed')
+    ed.dataset.key = key
+    ed.innerHTML = `<div class="ced"><pre class="ced-gut" aria-hidden="true"></pre><div class="ced-body"><div class="ced-layer ced-bands"></div>` +
+      `<textarea class="ced-ta" data-ced spellcheck="false" autocapitalize="off" autocomplete="off" wrap="off" aria-label="${esc(cxBase())}"></textarea>` +
+      `<div class="ced-layer ced-lens"></div></div></div>`
+  }
+  const ta = ed.querySelector('textarea[data-ced]')
+  if (ta.value !== state.cx.text) ta.value = state.cx.text
+  ta.readOnly = cedParsed().lines.length > CED_MAX_LINES
+  cxInlineChrome()
+  cedDecorate()
+}
+
+/** Colours behind the text, CodeLens and tags in front of it, line numbers, and the size of the editor. */
+function cedDecorate() {
+  const ed = document.getElementById('cx-ed'), ta = ed && ed.querySelector('textarea[data-ced]')
+  if (!ta) return
+  const { lines, blocks } = cedParsed(), busy = state.cx.busy || state.cx.stale
+  const gut = ed.querySelector('.ced-gut')
+  if (gut.dataset.n !== String(lines.length)) {
+    gut.dataset.n = String(lines.length); gut.textContent = Array.from({ length: lines.length }, (_, k) => k + 1).join('\n')
+    ta.style.height = Math.max(1, lines.length) * CED_LH + 'px'
+  }
+  // Wide enough for the longest line, worked out from the text rather than read back from layout (which is slow on a big file).
+  let longest = ''
+  for (const l of lines) if (l.length > longest.length) longest = l
+  const width = Math.ceil(cedTextWidth(ta, longest) + 44)
+  if (ta.dataset.w !== String(width)) { ta.dataset.w = String(width); ta.style.width = `max(100%, ${width}px)` }
+  // Typing inside a line moves nothing: the colours, links and marks are drawn again only when a conflict moves or changes.
+  const sig = blocks.map((b) => `${b.start},${b.ancestor},${b.splitter},${b.end},${lines[b.start].length},${b.ancestor === null ? '' : lines[b.ancestor].length},${lines[b.end].length}`).join(';') +
+    `|${state.cx.sel}|${busy}|${state.cx.peek}|${width}`
+  if (ed.dataset.sig === sig) return
+  ed.dataset.sig = sig
+  const band = (cls, from, to, i) => to > from ? `<div class="band ${cls}${i === state.cx.sel ? ' sel' : ''}" style="top:${from * CED_LH}px;height:${(to - from) * CED_LH}px"></div>` : ''
+  const at = (line, html) => `<div class="ln" style="top:${line * CED_LH}px;left:${Math.round(10 + cedTextWidth(ta, lines[line]) + 12)}px">${html}</div>`
+  let bands = '', lens = ''
+  blocks.forEach((b, i) => {
+    const curEnd = b.ancestor === null ? b.splitter : b.ancestor
+    bands += band('cur-h', b.start, b.start + 1, i) + band('cur', b.start + 1, curEnd, i)
+    if (b.ancestor !== null) bands += band('anc-h', b.ancestor, b.ancestor + 1, i) + band('anc', b.ancestor + 1, b.splitter, i)
+    bands += band('split', b.splitter, b.splitter + 1, i) + band('inc', b.splitter + 1, b.end, i) + band('inc-h', b.end, b.end + 1, i)
+    const dis = busy ? 'disabled' : ''
+    lens += at(b.start, `<span class="tag">(Current Change)</span><span class="lens" id="cx-b${i}">` +
       `<button data-cx="accept" data-i="${i}" data-side="current" ${dis}>Accept Current Change</button><span class="sep">|</span>` +
       `<button data-cx="accept" data-i="${i}" data-side="incoming" ${dis}>Accept Incoming Change</button><span class="sep">|</span>` +
       `<button data-cx="accept" data-i="${i}" data-side="both" ${dis}>Accept Both Changes</button><span class="sep">|</span>` +
-      `<button data-cx="compare" data-i="${i}">${state.cx.compare[i] ? 'Hide Comparison' : 'Compare Changes'}</button></div></td></tr>`)
-    rows.push(lineRow(b.start, f.lines[b.start], 'cur-h' + sel, ' <span class="tag">(Current Change)</span>'))
-    const curEnd = b.ancestor === null ? b.splitter : b.ancestor
-    for (let k = b.start + 1; k < curEnd; k++) rows.push(lineRow(k, f.lines[k], 'cur' + sel))
-    if (b.ancestor !== null) {
-      rows.push(lineRow(b.ancestor, f.lines[b.ancestor], 'anc-h' + sel, ' <span class="tag">(Common Ancestor)</span>'))
-      for (let k = b.ancestor + 1; k < b.splitter; k++) rows.push(lineRow(k, f.lines[k], 'anc' + sel))
-    }
-    rows.push(lineRow(b.splitter, f.lines[b.splitter], 'split' + sel))
-    for (let k = b.splitter + 1; k < b.end; k++) rows.push(lineRow(k, f.lines[k], 'inc' + sel))
-    rows.push(lineRow(b.end, f.lines[b.end], 'inc-h' + sel, ' <span class="tag">(Incoming Change)</span>'))
-    if (state.cx.compare[i]) rows.push(`<tr><td class="no"></td><td class="code">${cxCompareHTML(i, b)}</td></tr>`)
-    n = b.end
+      `<button data-cx="compare" data-i="${i}">${state.cx.peek === i ? 'Hide Comparison' : 'Compare Changes'}</button></span>`)
+    if (b.ancestor !== null) lens += at(b.ancestor, '<span class="tag">(Common Ancestor)</span>')
+    lens += at(b.end, '<span class="tag">(Incoming Change)</span>')
+  })
+  const bl = ed.querySelector('.ced-bands'), ll = ed.querySelector('.ced-lens')
+  bl.style.width = ta.style.width; ll.style.width = ta.style.width
+  if (bl.innerHTML !== bands) bl.innerHTML = bands
+  if (ll.innerHTML !== lens) ll.innerHTML = lens
+  document.querySelectorAll('#app > .ruler').forEach((r) => r.remove())
+  cxRulers()
+}
+
+let cedFrame = 0
+/** After an edit: the conflicts are scanned again at once (VS Code's delay is 0), drawn in the next frame. */
+function cedChanged() {
+  if (cedFrame) return
+  cedFrame = requestAnimationFrame(() => {
+    cedFrame = 0
+    cedCaretSel()
+    cedDecorate()
+    // The bar and banners follow the number of conflicts; the comparison follows its block's text.
+    if (cxBlocks().length !== state.cx.drawnN || state.cx.peek !== null) { if (state.cx.peek !== null && !cxBlocks()[state.cx.peek]) state.cx.peek = null; cxInlineChrome() }
+  })
+}
+
+/** The conflict the caret is in becomes the current one (the count in the bar, F7 from there). */
+function cedCaretSel() {
+  const ta = document.querySelector('textarea[data-ced]')
+  if (!ta || document.activeElement !== ta) return false
+  const line = cedLineAt(ta.value, ta.selectionStart), blocks = cedParsed().blocks
+  const i = blocks.findIndex((b) => line >= b.start && line <= b.end)
+  if (i < 0 || i === state.cx.sel) return false
+  state.cx.sel = i
+  return true
+}
+
+/** Replaces [from, to) the way typing does, so the browser's own Undo / Redo take it back too. */
+function cedReplace(ta, from, to, text) {
+  ta.focus({ preventScroll: true })
+  ta.setSelectionRange(from, to)
+  // A long file's read-only box still takes the Accept links' edits (and their Undo).
+  const ro = ta.readOnly
+  ta.readOnly = false
+  let ok = false
+  try { ok = text ? document.execCommand('insertText', false, text) : (from === to || document.execCommand('delete', false)) } catch { ok = false }
+  ta.readOnly = ro
+  // Without execCommand (a test DOM) the text still changes; only the browser's undo misses it.
+  if (!ok) { ta.setRangeText(text, from, to, 'end'); ta.dispatchEvent(new Event('input', { bubbles: true })) }
+}
+
+/* The inline editor's own events: every edit is drawn at once and saved after a pause; the caret picks the conflict. */
+document.addEventListener('input', (e) => {
+  const ta = e.target.closest && e.target.closest('textarea[data-ced]')
+  if (!ta || !cxInline()) return
+  state.cx.text = ta.value
+  cedChanged()
+  cxScheduleSave()
+})
+document.addEventListener('selectionchange', () => {
+  if (cxInline() && cedCaretSel()) { cedDecorate(); cxInlineChrome() }
+})
+document.addEventListener('keydown', (e) => {
+  const ta = e.target.closest && e.target.closest('textarea[data-ced]')
+  if (!ta || e.isComposing) return
+  if (e.key === 'Tab' && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
+    e.preventDefault(); cedReplace(ta, ta.selectionStart, ta.selectionEnd, '\t')
+  } else if (e.key === 'Enter' && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
+    // A new line starts under the one before it, as in VS Code.
+    const lineStart = ta.value.lastIndexOf('\n', ta.selectionStart - 1) + 1
+    const indent = ta.value.slice(lineStart, ta.selectionStart).match(/^[ \t]*/)[0]
+    if (indent) { e.preventDefault(); cedReplace(ta, ta.selectionStart, ta.selectionEnd, '\n' + indent) }
   }
-  return cxBarHTML(false) + cxAskHTML() + cxStateBanner() + `<table class="cx"><colgroup><col style="width:52px"><col></colgroup>${rows.join('')}</table>`
+})
+window.addEventListener('resize', () => { const ed = document.getElementById('cx-ed'); if (ed) ed.dataset.sig = ''; if (cxInline()) cedDecorate() })
+// Leaving the tab or the window: whatever was typed is written now rather than after the pause.
+document.addEventListener('visibilitychange', () => { if (document.hidden && cxInline() && (cxDirty() || state.cx.saveTimer)) cxSaveNow() })
+window.addEventListener('pagehide', () => { if (cxInline() && (cxDirty() || state.cx.saveTimer)) cxSaveNow() })
+
+/** VS Code's Accept Current / Incoming / Both: the block's markers and the other side are replaced in the text. */
+function cxAcceptInline(i, side) {
+  const ta = document.querySelector('textarea[data-ced]'), { lines, blocks } = cedParsed(), b = blocks[i]
+  if (!ta || !b || state.cx.stale) return
+  const keep = side === 'current' ? b.current : side === 'incoming' ? b.incoming : [...b.current, ...b.incoming]
+  let from = cedOffsetOf(lines, b.start)
+  const last = b.end === lines.length - 1
+  let to = cedOffsetOf(lines, b.end) + lines[b.end].length + (last ? 0 : 1)
+  let text = keep.join('\n') + (keep.length && !last ? '\n' : '')
+  // Taking nothing from the last lines of the file: drop the line break before them too, so no empty line is left.
+  if (!keep.length && last && from > 0) from--
+  cedReplace(ta, from, to, text)
+  state.cx.text = ta.value
+  ta.setSelectionRange(from, from)
+  state.cx.peek = null
+  const n = cedParsed().blocks.length
+  state.cx.sel = Math.min(i, Math.max(0, n - 1))
+  cxSaveNow()
+  cedDecorate(); cxInlineChrome()
+  void cxAutoNext().then((next) => { if (next && n) { cedCaretTo(state.cx.sel); cxReveal() } })
+}
+
+function cedCaretTo(i) {
+  const ta = document.querySelector('textarea[data-ced]'), { lines, blocks } = cedParsed(), b = blocks[i]
+  if (!ta || !b) return
+  const o = cedOffsetOf(lines, b.start)
+  ta.focus({ preventScroll: true }); ta.setSelectionRange(o, o)
+}
+
+/* -- saving the inline view's edits -- */
+function cxScheduleSave() {
+  clearTimeout(state.cx.saveTimer)
+  state.cx.saveTimer = setTimeout(() => { state.cx.saveTimer = null; cxSaveNow() }, CED_SAVE_MS)
+}
+/** Saves now, after any save already on its way; each write is guarded by the hash the last one left. */
+function cxSaveNow(job) {
+  const c = state.cx
+  clearTimeout(c.saveTimer); c.saveTimer = null
+  job = job || { ws: state.stub.workspaceId, path: cxPath(), token: state.token }
+  c.saving = (c.saving || Promise.resolve()).then(() => cxWrite(c, job))
+  return c.saving
+}
+async function cxWrite(c, job) {
+  const f = c.file, text = c.text
+  if (!f || text === null || text === c.saved || c.stale) return
+  const fmt = c.fmt || { eol: f.eol || '\n', finalEol: f.finalEol !== false }
+  const disk = text === '' ? '' : text.split('\n').join(fmt.eol) + (fmt.finalEol ? fmt.eol : '')
+  c.inflight++
+  try {
+    const res = await orca.plugin.request('scm.conflictRestore', { workspaceId: job.ws, path: job.path, text: disk, hash: f.hash })
+    const { undo, ...file } = res
+    c.file = file
+    c.saved = text
+    // What this view wrote: a read of that same file is not an outside change to load over the text box.
+    c.wroteHash = file.hash
+  } catch (e) {
+    if ((e && e.code === 'conflict') || /changed since it was shown/.test(errText(e))) c.stale = true
+    else toast(errText(e), true)
+  } finally { c.inflight--; c.writes++ }
+  if (job.token === state.token && state.cx === c && cxInline()) { cxInlineChrome(); cedDecorate() }
+}
+
+function cxStaleHTML() {
+  if (!state.cx.stale) return ''
+  return `<div class="cx-banner"><span class="grow"><b>${esc(cxBase())}</b> changed on disk while you were editing it. <span class="dim">Your edits are kept here until you choose.</span></span>` +
+    `<button class="btn primary" data-cx="staleKeep" title="Write your edits over the file on disk">Overwrite</button><button class="btn" data-cx="staleReload" title="Drop your edits and show the file on disk">Reload</button></div>`
 }
 
 /* -- merge editor -- */
@@ -1941,8 +2255,20 @@ document.addEventListener('click', (e) => {
   const el = e.target.closest('[data-cx]')
   if (!el || !state.stub || state.stub.kind !== 'conflict') return
   const a = el.dataset.cx, i = Number(el.dataset.i)
-  if (a === 'accept') cxApply(i, el.dataset.side)
-  else if (a === 'compare') { state.cx.compare[i] = !state.cx.compare[i]; state.cx.sel = i; render() }
+  if (a === 'accept') { if (cxInline()) cxAcceptInline(i, el.dataset.side); else cxApply(i, el.dataset.side) }
+  else if (a === 'compare') {
+    if (cxInline()) { state.cx.peek = state.cx.peek === i ? null : i; state.cx.sel = i; cxInlineChrome(); cedDecorate() }
+    else { state.cx.compare[i] = !state.cx.compare[i]; state.cx.sel = i; render() }
+  }
+  else if (a === 'staleReload') { state.cx.stale = false; state.cx.text = null; state.cx.saved = null; clearTimeout(state.cx.saveTimer); state.cx.saveTimer = null; cxRun(() => cxLoad(undefined, true)) }
+  else if (a === 'staleKeep') {
+    // Overwrite: the file as it is now gives the hash to write over; the edits stay as they are.
+    cxRun(async () => {
+      const file = await request('scm.conflictRead', { path: cxPath() })
+      state.cx.file = file; state.cx.stale = false
+      await cxSaveNow()
+    })
+  }
   else if (a === 'prev') cxGo(-1)
   else if (a === 'next') cxGo(1)
   else if (a === 'rev') { if (el.dataset.at) request('scm.commitDiffOpen', { hash: el.dataset.at, path: cxPath() }).catch((err) => toast(errText(err), true)) }
@@ -1960,7 +2286,12 @@ document.addEventListener('click', (e) => {
   else if (a === 'resetResult') { cxSnapshot(); state.cx.picks = cxFreshPicks(state.cx.file.blocks.length); state.cx.editing = null; state.cx.sel = 0; render(); cxReveal() }
   else if (a === 'cmpBase') cxToggleCmpBase(el.dataset.side)
   else if (a === 'more') cxMoreMenu(el)
-  else if (a === 'merge') { state.stub = Object.assign({}, state.stub, { merge: true }); state.cx.sel = 0; cxEnsureBase(); render(); cxReveal() }
+  else if (a === 'merge') {
+    // The merge editor works on the file on disk, so typed edits are saved (and the file read back) first.
+    const go = () => { state.stub = Object.assign({}, state.stub, { merge: true }); state.cx.sel = 0; state.cx.peek = null; cxEnsureBase(); render(); cxReveal() }
+    if (!cxInline() || !(cxDirty() || state.cx.saveTimer)) go()
+    else cxSaveNow().then(() => cxLoad(undefined, true)).then(() => { if (!state.cx.stale) go() }, (err) => toast(errText(err), true))
+  }
   else if (a === 'inline') {
     // VS Code asks before a merge editor with choices in it is closed: complete it, or discard them.
     cxCommitEdit(false)
@@ -1971,7 +2302,7 @@ document.addEventListener('click', (e) => {
   else if (a === 'leaveSave') cxSaveMerge()
   else if (a === 'mark') { state.cx.sel = i; render(); cxReveal() }
   else if (a === 'openFile') request('scm.open', { path: cxPath() }).catch((err) => toast(errText(err), true))
-  else if (a === 'stage') cxStage()
+  else if (a === 'stage') { if (cxInline() && (cxDirty() || state.cx.saveTimer)) cxSaveNow().then(() => { if (!state.cx.stale) cxStage() }); else cxStage() }
   else if (a === 'stageYes') cxStage('keep')
   else if (a === 'deleteYes') cxStage('delete')
   else if (a === 'askNo') { state.cx.ask = null; render() }
@@ -2055,16 +2386,14 @@ document.addEventListener('keydown', (e) => {
  */
 function cxRulers() {
   const f = state.cx.file
-  if (!f || !f.blocks.length || state.stub.base) return
+  if (!f || !cxBlocks().length || state.stub.base) return
   const mark = (i, top, height, cls) => `<i class="${cls}${i === state.cx.sel ? ' sel' : ''}" data-cx="mark" data-i="${i}" style="top:${top.toFixed(2)}%;height:${Math.max(height, 0.4).toFixed(2)}%" title="Conflict ${i + 1}"></i>`
   if (!state.stub.merge) {
     const total = document.documentElement.scrollHeight || 1, bar = document.querySelector('.cx-bar')
-    const marks = f.blocks.map((b, i) => {
-      const lens = document.getElementById('cx-b' + i)
-      if (!lens) return ''
-      const end = lens.nextElementSibling ? [...Array(b.end - b.start + 1)].reduce((el) => (el && el.nextElementSibling) || el, lens) : lens
-      return mark(i, (lens.offsetTop / total) * 100, ((end.offsetTop + end.offsetHeight - lens.offsetTop) / total) * 100, 'cx-mark')
-    }).join('')
+    const ta = document.querySelector('textarea[data-ced]')
+    if (!ta) return
+    const top0 = ta.getBoundingClientRect().top + window.scrollY
+    const marks = cxBlocks().map((b, i) => mark(i, ((top0 + b.start * CED_LH) / total) * 100, (((b.end - b.start + 1) * CED_LH) / total) * 100, 'cx-mark')).join('')
     const r = document.createElement('div')
     r.className = 'ruler'; r.style.top = (bar ? bar.getBoundingClientRect().bottom : 40) + 'px'; r.style.bottom = '0'
     r.innerHTML = marks
@@ -2123,8 +2452,10 @@ async function cxMoreMenu(anchor) {
  * (unhandled ones in the merge editor), Alt+1 / Alt+2 toggle the focused conflict's Incoming / Current.
  */
 document.addEventListener('keydown', (e) => {
-  if (!state.stub || state.stub.kind !== 'conflict' || state.stub.base || !state.cx.file || !state.cx.file.blocks.length || e.metaKey || e.ctrlKey) return
-  if (e.target.closest && e.target.closest('textarea, input:not([type="checkbox"])')) return
+  if (!state.stub || state.stub.kind !== 'conflict' || state.stub.base || !state.cx.file || !cxBlocks().length || e.metaKey || e.ctrlKey) return
+  // The inline editor's own text box still takes F7 (it types nothing); other text boxes keep their keys.
+  if (e.target.closest && e.target.closest('textarea:not([data-ced]), input:not([type="checkbox"])')) return
+  if (e.target.closest && e.target.closest('textarea[data-ced]') && e.key !== 'F7') return
   const merge = !!state.stub.merge
   if (e.key === 'F7' && !e.altKey) {
     e.preventDefault()
@@ -2141,7 +2472,10 @@ document.addEventListener('keydown', (e) => {
 
 document.addEventListener('keydown', (e) => {
   if (!state.stub || state.stub.kind !== 'conflict' || !(e.metaKey || e.ctrlKey) || e.altKey) return
-  if (e.target.closest && e.target.closest('textarea, input:not([type="checkbox"]), [contenteditable="true"]')) return
+  if (cxInline() && e.key.toLowerCase() === 's' && !e.shiftKey) { e.preventDefault(); cxSaveNow(); return }
+  // A read-only (long) file's box has no Undo of its own for the Accept links' edits, so it goes through cxHistory.
+  const roBox = e.target.closest && e.target.closest('textarea[data-ced]')
+  if (e.target.closest && e.target.closest('textarea, input:not([type="checkbox"]), [contenteditable="true"]') && !(roBox && roBox.readOnly)) return
   const k = e.key.toLowerCase()
   if (k === 'enter' && state.stub.merge && !e.shiftKey && state.cx.file && state.cx.file.blocks.length) { e.preventDefault(); cxComplete(false) }
   else if (k === 'z') { e.preventDefault(); cxHistory(e.shiftKey) }
@@ -2151,9 +2485,13 @@ document.addEventListener('keydown', (e) => {
 // Edits made in Orca's own editor show up here: the file is re-read every few seconds while this tab is visible.
 setInterval(() => {
   if (!state.stub || state.stub.kind !== 'conflict' || state.stub.base || document.hidden || state.cx.busy || !state.cx.file) return
-  const token = state.token
+  // Typed edits not on disk yet are never replaced by the file: a clash shows when they are saved.
+  if (cxInline() && (cxDirty() || state.cx.saveTimer || state.cx.inflight || state.cx.stale)) return
+  const token = state.token, writes = state.cx.writes
   request('scm.conflictRead', { path: cxPath() }).then((file) => {
     if (token !== state.token || state.cx.busy || file.hash === state.cx.file.hash) return
+    // A read sent before one of this view's own writes may land after it: it shows an older file, so it is dropped.
+    if (cxInline() && (cxDirty() || state.cx.saveTimer || state.cx.inflight || state.cx.writes !== writes || state.cx.stale)) return
     const before = state.cx.file
     state.cx.file = file
     // Changed outside: the saved texts no longer follow from what is on disk, so they cannot be put back safely.

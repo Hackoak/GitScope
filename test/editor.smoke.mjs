@@ -24,7 +24,7 @@ function mount({ stubText, path = null, files = [], diffs = {}, extra = {} }) {
   const dom = new JSDOM(html, {
     runScripts: 'dangerously', pretendToBeVisual: true, virtualConsole: vc,
     beforeParse(w) {
-      w.scrollTo = () => {}
+      w.scrollTo = (x, y) => { calls.push(['scrollTo', y]) }
       w.Element.prototype.scrollIntoView = function () { calls.push(['scrollIntoView', this.id]) }
       w.orca = {
         document: { onDidChange: (fn) => { onDoc = fn; return { dispose() {} } } },
@@ -516,10 +516,14 @@ const stub = (path) => JSON.stringify({ v: 1, workspaceId: 'w1', hash: HASH, pat
   const lines = ['top', '<<<<<<< HEAD', 'const price = 10', '=======', 'const price = 12', '>>>>>>> feature/payments', 'bottom']
   const block = { start: 1, end: 5, splitter: 3, ancestor: null, currentLabel: 'HEAD', incomingLabel: 'feature/payments', current: ['const price = 10'], base: [], incoming: ['const price = 12'] }
   let file = { path: 'src/price.ts', conflict: 'UU', hash: 'h1', lines, blocks: [block] }
+  let restoreFails = false, saves = 0, slowRead = null
   const t = mount({ extra: {
-    'scm.conflictRead': () => file,
+    'scm.conflictRead': () => { if (!slowRead) return file; const old = slowRead; slowRead = null; return new Promise((r) => setTimeout(() => r(old), 400)) },
     'scm.conflictApply': (i) => { const was = file; file = { ...file, hash: 'h2', lines: ['top', i.side === 'incoming' ? 'const price = 12' : 'const price = 10', 'bottom'], blocks: [] }; return { ...file, undo: 'TEXT@' + was.hash } },
-    'scm.conflictRestore': (i) => { const was = file; file = i.text === 'TEXT@h1' ? { ...file, hash: 'h1', lines, blocks: [block] } : { ...file, hash: 'h2', lines: ['top', 'const price = 12', 'bottom'], blocks: [] }; return { ...file, undo: 'TEXT@' + was.hash } },
+    'scm.conflictRestore': (i) => {
+      if (restoreFails) { restoreFails = false; throw Object.assign(new Error('price.ts changed since it was shown. It has been reloaded; try again.'), { code: 'conflict' }) }
+      const was = file; file = { ...file, hash: 'h' + (++saves + 10), lines: i.text.replace(/\r?\n$/, '').split(/\r?\n/), blocks: [] }; return { ...file, undo: 'TEXT@' + was.hash }
+    },
     'scm.conflictWrite': () => { file = { ...file, conflict: null, hash: 'h3', lines: ['top', 'const price = 12', 'bottom'], blocks: [] }; return { ...file, undo: 'TEXT@h1' } },
     'scm.conflictSides': () => ({ current: { hash: 'f8e6d75aaaa', ref: 'refs/heads/main', last: 'c0ffee1aaaa' }, incoming: { hash: '42eb325bbbb', ref: 'refs/heads/feature/payments', last: 'beef123bbbb' } }),
     'scm.commitDiffOpen': () => ({ opened: true }),
@@ -528,8 +532,12 @@ const stub = (path) => JSON.stringify({ v: 1, workspaceId: 'w1', hash: HASH, pat
   await t.open(JSON.stringify({ v: 1, workspaceId: 'w1', kind: 'conflict', path: 'src/price.ts' }))
   const lens = [...t.d.querySelectorAll('.lens button')].map((b) => b.textContent)
   check(lens.join('|') === 'Accept Current Change|Accept Incoming Change|Accept Both Changes|Compare Changes', 'CodeLens row in VS Code\'s order: ' + lens.join('|'))
-  check(t.d.querySelector('tr.cur-h').textContent.includes('(Current Change)') && t.d.querySelector('tr.inc-h').textContent.includes('(Incoming Change)'), 'header lines tagged as VS Code tags them')
-  check(t.d.querySelector('tr.cur') && t.d.querySelector('tr.inc') && t.d.querySelector('.cx-kind').textContent === 'Conflict: Both Modified', 'current and incoming blocks are coloured; the kind is named')
+  const ta = () => t.d.querySelector('textarea[data-ced]')
+  check(ta() && ta().value === lines.join('\n'), 'the inline view is the file itself, in an editable text box')
+  const tags = [...t.d.querySelectorAll('.ced-lens .tag')].map((el) => el.textContent)
+  check(tags.join('|') === '(Current Change)|(Incoming Change)', 'marker lines tagged as VS Code tags them: ' + tags.join('|'))
+  check(t.d.querySelector('.band.cur-h') && t.d.querySelector('.band.cur') && t.d.querySelector('.band.inc') && t.d.querySelector('.cx-kind').textContent === 'Conflict: Both Modified', 'current and incoming blocks are coloured; the kind is named')
+  check(t.d.querySelector('.ced-gut').textContent === '1\n2\n3\n4\n5\n6\n7', 'line numbers down the side')
   check(t.d.querySelector('.cx-bar .count').textContent === 'Conflict 1 of 1' && t.d.querySelector('[data-cx="prev"]') && t.d.querySelector('[data-cx="next"]'), 'Previous / Next Conflict with a count')
   const bar = [...t.d.querySelector('.cx-bar').children].map((el) => el.dataset.cx || el.className)
     .concat([...t.d.querySelector('.cx-bar .end').children].map((el) => el.dataset.cx || el.className))
@@ -539,6 +547,7 @@ const stub = (path) => JSON.stringify({ v: 1, workspaceId: 'w1', hash: HASH, pat
   await t.click('[data-cx="rev"]', 1)
   check(t.calls.some(([n, i]) => n === 'scm.commitDiffOpen' && i.hash === 'c0ffee1aaaa' && i.path === 'src/price.ts') && t.calls.some(([n, i]) => n === 'scm.commitDiffOpen' && i.hash === 'beef123bbbb'), 'Open Changes with Previous / Next Revision open the last commit on each side')
   await t.click('[data-cx="compare"]')
+  check(t.d.querySelector('.cx-peek .cx-cmp') && t.d.querySelector('[data-cx="compare"]').textContent === 'Hide Comparison', 'Compare Changes opens over the editor and its link turns into Hide Comparison')
   check(t.d.querySelector('.cx-cmp') && t.d.querySelector('.cx-cmp').textContent.includes('Current Changes ↔ Incoming Changes') && t.d.querySelector('.cx-cmp td.del') && t.d.querySelector('.cx-cmp td.add'), 'Compare Changes shows the two sides side by side')
   const firstRow = t.d.querySelector('.cx-cmp tr:not(.colh)')
   check(firstRow.querySelector('td.del') && firstRow.querySelector('td.add'), 'a changed line sits beside its replacement, on one row')
@@ -566,21 +575,91 @@ const stub = (path) => JSON.stringify({ v: 1, workspaceId: 'w1', hash: HASH, pat
   check(t.calls.some(([n, i]) => n === 'scm.conflictWrite' && i.choices[0] === 'incoming' && i.stage === true && i.hash === 'h1'), 'Complete Merge writes the choices with the read hash and stages')
   check(t.d.querySelector('.cx-banner.ok') && t.d.querySelector('.cx-banner.ok').textContent.includes('resolved and staged') && !t.d.querySelector('.mx'), 'after Complete Merge the file shows as resolved')
 
-  // Inline accept sends the block, the side and the hash it was read with.
+  // The inline view is a text editor: typing is saved shortly after it stops, with the file's own line endings.
+  const type = async (value) => { ta().value = value; ta().dispatchEvent(new t.d.defaultView.Event('input', { bubbles: true })); await tick() }
+  const restores = () => t.calls.filter(([n]) => n === 'scm.conflictRestore').map(([, i]) => i)
+  file = { path: 'src/price.ts', conflict: 'UU', hash: 'h1', lines, eol: '\n', finalEol: true, blocks: [block] }
+  await t.open(JSON.stringify({ v: 1, workspaceId: 'w1', kind: 'conflict', path: 'src/price.ts' }))
+  await type(['top!', ...lines.slice(1)].join('\n'))
+  check(restores().length === 0 && t.d.querySelector('.lens'), 'nothing is written while typing')
+  await new Promise((r) => setTimeout(r, 700))
+  check(restores().length === 1 && restores()[0].text === ['top!', ...lines.slice(1)].join('\n') + '\n' && restores()[0].hash === 'h1', 'the edit is saved after a pause, guarded by the hash it was read with')
+  const textBox = ta()
+  t.d.querySelector('#cx-top').innerHTML += ''
+  await t.click('[data-cx="next"]')
+  check(ta() === textBox, 'a re-render keeps the same text box (and so its caret and undo)')
+
+  // Deleting the markers takes the conflict away; typing a full set brings one.
+  await type('top!\nconst price = 12\nbottom')
+  await tick()
+  check(!t.d.querySelector('.lens') && t.d.querySelector('.cx-bar .count').textContent === 'No conflicts' && t.d.querySelector('.cx-banner.ok').textContent.includes('No conflict markers are left'), 'with the markers deleted by hand, the file shows no conflicts')
+  await type(['top!', '<<<<<<< HEAD', 'a', '=======', 'b', '>>>>>>> topic', 'bottom'].join('\n'))
+  await tick()
+  check(t.d.querySelectorAll('.lens').length === 1 && t.d.querySelector('.cx-bar .count').textContent === 'Conflict 1 of 1', 'typing a whole set of markers makes it a conflict again')
+
+  // Accept keeps what was typed elsewhere and saves at once.
+  await t.click('.lens [data-side="incoming"]'); await tick()
+  check(ta().value === 'top!\nb\nbottom' && restores().at(-1).text === 'top!\nb\nbottom\n', 'Accept Incoming Change replaces the block in the text, keeping other edits, and saves: ' + JSON.stringify(ta().value))
+  check(!t.d.querySelector('.lens') && t.d.querySelector('.cx-banner.ok'), 'with the last block accepted, it offers Mark as Resolved')
+
+  // A file with CRLF endings and no final newline is written back the same way.
+  file = { path: 'src/price.ts', conflict: 'UU', hash: 'c1', lines, eol: '\r\n', finalEol: false, blocks: [block] }
+  await t.open(JSON.stringify({ v: 1, workspaceId: 'w1', kind: 'conflict', path: 'src/price.ts' }))
+  await t.click('.lens [data-side="current"]'); await tick()
+  check(restores().at(-1).text === 'top\r\nconst price = 10\r\nbottom' && restores().at(-1).hash === 'c1', 'CRLF and a missing final newline are kept: ' + JSON.stringify(restores().at(-1).text))
+  // Saved twice, a file without a final newline still has none: how the text maps to bytes is fixed when it is read.
+  await type('top\r\nconst price = 10\r\nbottom!'.replace(/\r\n/g, '\n'))
+  await new Promise((r) => setTimeout(r, 700))
+  await type('top\nconst price = 10\nbottom!!')
+  await new Promise((r) => setTimeout(r, 700))
+  check(restores().at(-1).text === 'top\r\nconst price = 10\r\nbottom!!', 'a second save keeps CRLF and no final newline: ' + JSON.stringify(restores().at(-1).text))
+  // Accept Both keeps current then incoming.
+  file = { path: 'src/price.ts', conflict: 'UU', hash: 'b1', lines, eol: '\n', finalEol: true, blocks: [block] }
+  await t.open(JSON.stringify({ v: 1, workspaceId: 'w1', kind: 'conflict', path: 'src/price.ts' }))
+  await t.click('.lens [data-side="both"]'); await tick()
+  check(ta().value === 'top\nconst price = 10\nconst price = 12\nbottom', 'Accept Both Changes keeps current then incoming')
+  // A block at the very end of the file taking nothing leaves no stray empty line.
+  const endLines = ['top', '<<<<<<< HEAD', '=======', 'b', '>>>>>>> x']
+  file = { path: 'src/price.ts', conflict: 'UU', hash: 'e1', lines: endLines, eol: '\n', finalEol: true, blocks: [] }
+  await t.open(JSON.stringify({ v: 1, workspaceId: 'w1', kind: 'conflict', path: 'src/price.ts' }))
+  await t.click('.lens [data-side="current"]'); await tick()
+  check(ta().value === 'top' && restores().at(-1).text === 'top\n', 'taking an empty side at the end of the file: ' + JSON.stringify(ta().value))
+
+  // A read of the file sent before an accept, answered after its save, is older than the save: it is dropped.
+  file = { path: 'src/price.ts', conflict: 'UU', hash: 'r1', lines, eol: '\n', finalEol: true, blocks: [block] }
+  await t.open(JSON.stringify({ v: 1, workspaceId: 'w1', kind: 'conflict', path: 'src/price.ts' }))
+  slowRead = { ...file, hash: 'r0' }
+  const reads = () => t.calls.filter(([n]) => n === 'scm.conflictRead').length
+  const sent = reads()
+  for (let k = 0; k < 80 && reads() === sent; k++) await new Promise((r) => setTimeout(r, 50))
+  await t.click('.lens [data-side="incoming"]')
+  await new Promise((r) => setTimeout(r, 600))
+  check(ta().value === 'top\nconst price = 12\nbottom' && !t.d.querySelector('.lens'), 'a slow read from before the save does not bring the conflict back: ' + JSON.stringify(ta().value))
+
+  // The file changed on disk under unsaved edits: the save is refused and the editor asks.
+  file = { path: 'src/price.ts', conflict: 'UU', hash: 's1', lines, eol: '\n', finalEol: true, blocks: [block] }
+  await t.open(JSON.stringify({ v: 1, workspaceId: 'w1', kind: 'conflict', path: 'src/price.ts' }))
+  restoreFails = true
+  await type(['top?', ...lines.slice(1)].join('\n'))
+  t.d.body.dispatchEvent(new t.d.defaultView.KeyboardEvent('keydown', { key: 's', metaKey: true, bubbles: true })); await tick(); await tick()
+  check(t.d.querySelector('[data-cx="staleKeep"]') && t.d.querySelector('[data-cx="staleReload"]') && ta().value.startsWith('top?'), 'Cmd+S saves now; a file changed on disk keeps the edits and asks Overwrite or Reload')
+  check(t.d.querySelector('.lens [data-side="incoming"]').disabled, 'accepting waits until that is answered')
+  const before = restores().length
+  await t.click('[data-cx="staleKeep"]'); await tick(); await tick()
+  check(restores().length === before + 1 && restores().at(-1).text.startsWith('top?') && !t.d.querySelector('[data-cx="staleKeep"]'), 'Overwrite writes the edits over the file as it is now')
+
+  // A very long file is read-only here (the browser's text box gets slow); its Accept links still work.
+  file = { path: 'src/price.ts', conflict: 'UU', hash: 'L1', lines: [...lines, ...Array.from({ length: 20001 }, (_, k) => 'filler ' + k)], eol: '\n', finalEol: true, blocks: [block] }
+  await t.open(JSON.stringify({ v: 1, workspaceId: 'w1', kind: 'conflict', path: 'src/price.ts' }))
+  check(ta().readOnly && t.d.querySelector('.cx-banner [data-cx="openFile"]') && t.d.querySelector('.cx-banner').textContent.includes('too long to type in here'), 'a file over 20,000 lines is read-only, with Open File for editing')
+  await t.click('.lens [data-side="incoming"]'); await tick()
+  check(ta().value.startsWith('top\nconst price = 12\nbottom\nfiller 0') && ta().readOnly, 'Accept still edits a read-only long file')
+
+  // The merge editor opens on what was saved.
   file = { path: 'src/price.ts', conflict: 'UU', hash: 'h1', lines, blocks: [block] }
   await t.open(JSON.stringify({ v: 1, workspaceId: 'w1', kind: 'conflict', path: 'src/price.ts' }))
-  await t.click('.lens [data-side="incoming"]')
-  check(t.calls.some(([n, i]) => n === 'scm.conflictApply' && i.which === 0 && i.side === 'incoming' && i.hash === 'h1' && i.path === 'src/price.ts'), 'Accept Incoming Change applies that block')
-  check(!t.d.querySelector('.lens') && t.d.querySelector('.cx-banner.ok').textContent.includes('No conflict markers are left') && t.d.querySelector('.cx-bar .count').textContent === 'No conflicts', 'with the last block resolved, it offers Mark as Resolved')
-  const key2 = async (redo) => { t.d.body.dispatchEvent(new t.d.defaultView.KeyboardEvent('keydown', { key: redo ? 'Z' : 'z', ctrlKey: true, shiftKey: redo, bubbles: true })); await tick(); await tick() }
-  await key2(false)
-  check(t.calls.some(([n, i]) => n === 'scm.conflictRestore' && i.text === 'TEXT@h1' && i.hash === 'h2') && t.d.querySelector('.lens'), 'Ctrl+Z writes the text before the accept back, guarded by the current hash')
-  await key2(true)
-  check(t.calls.some(([n, i]) => n === 'scm.conflictRestore' && i.text === 'TEXT@h2' && i.hash === 'h1') && !t.d.querySelector('.lens'), 'Ctrl+Shift+Z redoes the accept')
-  // Undo once more, back to the conflict.
-  await key2(false)
   await t.click('[data-cx="merge"]')
-  check(t.d.querySelector('.mx'), 'undo brought the conflict back, so the merge editor opens again')
+  check(t.d.querySelector('.mx'), 'Resolve in Merge Editor opens from the inline view')
 
   // Deleted by them, modified by us: the banner's Mark as Resolved asks Keep Our Version or Delete File.
   file = { path: 'src/price.ts', conflict: 'UD', hash: 'h9', lines: ['kept'], blocks: [] }
@@ -729,9 +808,11 @@ const stub = (path) => JSON.stringify({ v: 1, workspaceId: 'w1', hash: HASH, pat
   await t.click('[data-cx="compare"]')
   check(t.d.querySelector('.cx-cmp .wdel')?.textContent === '10' && t.d.querySelector('.cx-cmp .wadd')?.textContent === '12', 'Compare Changes tints the changed words')
   check(t.d.querySelector('.ruler i.cx-mark'), 'the file view marks the conflict on the right edge')
-  const before = t.calls.filter(([n]) => n === 'scrollIntoView').length
+  const before = t.calls.filter(([n]) => n === 'scrollTo').length
   t.d.body.dispatchEvent(new t.d.defaultView.KeyboardEvent('keydown', { key: 'F7', bubbles: true })); await tick()
-  check(t.calls.filter(([n]) => n === 'scrollIntoView').length > before, 'F7 goes to the next conflict')
+  check(t.calls.filter(([n]) => n === 'scrollTo').length > before, 'F7 goes to the next conflict')
+  t.d.querySelector('textarea[data-ced]').dispatchEvent(new t.d.defaultView.KeyboardEvent('keydown', { key: 'F7', bubbles: true })); await tick()
+  check(t.calls.filter(([n]) => n === 'scrollTo').length > before + 1, 'F7 works with the caret in the text too')
   await t.click('[data-cx="merge"]')
   await t.click('[data-cx="more"]'); await t.click('#cmenu [data-cxm="layout:column"]')
   const cols = [...t.d.querySelectorAll('.mx.column .pane .ph b')].map((b) => b.textContent).join('|')

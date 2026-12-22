@@ -36,6 +36,9 @@ declare module 'orca' {
     conflict: string | null
     hash: string
     lines: string[]
+    /** The file's line ending and whether its last line ends with one: the inline editor writes the same bytes back. */
+    eol?: '\n' | '\r\n'
+    finalEol?: boolean
     blocks: ScmConflictBlock[]
     /** Each block's common-ancestor lines (from git's stage 1), or null where they could not be worked out. */
     bases: (string[] | null)[]
