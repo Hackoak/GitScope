@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "gitscope",
   "name": "GitScope",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "VS Code-style Source Control, GitLens-style history and GitHub pull requests in Orca's sidebar: stage single lines and hunks, browse a commit graph, manage stashes and worktrees, and create or review pull requests.",
   "license": "MIT",
   "author": {
