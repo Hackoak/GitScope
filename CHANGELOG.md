@@ -2,6 +2,11 @@
 
 All notable changes are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+- Sidebar lower-pane resizing and layout: moved the resize sash to the border directly above `Commits`, allowed dragging upward across the full panel height (removing the `60vh` / `520px` cap), and stopped the top pane from holding empty space when `Changes` is collapsed or short.
+
 ## [0.1.0] - 2026-12-01
 
 First public release.
