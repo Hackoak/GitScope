@@ -53,6 +53,13 @@ GitScope puts the three tools most developers keep open next to their editor int
 - In the diff: **➜ Revert Block** and **+ Stage Block** in the centre gutter, plus Stage, Unstage or Revert Selected Lines on a selection.
 - Commit, amend, sign off, commit and push or sync, and Undo Commit, which puts the message back in the box. An optional AI-drafted message comes from GitHub Copilot CLI or the Claude CLI.
 
+### Merge conflicts, the VS Code way
+
+- A **Merge Changes** group for a merge, rebase, cherry-pick or revert that stops on conflicts, with VS Code's prompts before staging a file that still has markers.
+- Each conflicted file opens in an editor with **Accept Current / Incoming / Both** and **Compare Changes** above every conflict. Type anywhere in the file; accepts undo like any other edit.
+- **Resolve in Merge Editor** opens Incoming, Current and an editable Result, with a checkbox per side, Accept Combination, Ignore, Reset to base, Show Base and **Complete Merge**.
+- F7 / Shift+F7 move between conflicts, and Cmd/Ctrl+Enter completes the merge.
+
 ### History with a graph, one click from any commit
 
 <img src="assets/screenshot-history.png" alt="The Commits list with one commit expanded to its changed files, beside that commit's diff" width="860">
@@ -157,7 +164,7 @@ The code is plain TypeScript and HTML with no build step, so what you install is
 
 ## Configuration
 
-GitScope has no settings screen. Optional environment variables, read by the worker:
+The panel's **••• › Settings** menu holds a few choices: open conflicts in the merge editor, go to the next conflict after accepting, and whether clicking a changed file opens its diff. Optional environment variables, read by the worker:
 
 | Variable | Purpose |
 |---|---|

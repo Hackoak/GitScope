@@ -3,7 +3,7 @@
 import { execFile, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import {
-  appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync,
+  appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync,
   type Stats
 } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
@@ -11,6 +11,7 @@ import { basename, delimiter, dirname, join, resolve, sep } from 'node:path'
 import type { ScmPrCompare, ScmStatus } from 'orca'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { assertSafeBranch, assertSafePaths, coded, parseStatus } from './git'
+import { basesFromInputs, combination, hasMarkers, mapInput, parseConflicts, splitLines, resolve as resolveConflicts, type BlockBases, type Choice, type ConflictBlock, type ParsedFile, type Side } from './conflicts'
 import { avatarUrl, fetchAvatar } from './avatars'
 import { classifyGhError, defaultBody, defaultTitle, githubRepo, mapPr, mapPrDetail, mapTimeline, splitDiffByFile, TIMELINE_QUERY } from './github'
 import { claudeArgs, cleanMessage } from './commitMessage'
@@ -80,6 +81,9 @@ function git(
           ...process.env,
           GIT_TERMINAL_PROMPT: '0',
           GIT_OPTIONAL_LOCKS: '0',
+          // Paths from the panel are file names, never patterns: `*` or `:(glob)…` must not widen a rm, checkout or add.
+          // Not for stash, which takes no paths here and relies on pathspec matching inside (`push -u` misses untracked files).
+          ...(args[0] === 'stash' ? {} : { GIT_LITERAL_PATHSPECS: '1' }),
           LC_ALL: 'C',
           ...extraEnv
         }
@@ -138,7 +142,8 @@ async function writeDiffStub(cwd: string, stub: Record<string, unknown>, label: 
     if (st && st.isFile() && entry.endsWith('.scmdiff') && Date.now() - st.mtimeMs > STUB_MAX_AGE_MS) unlinkSync(file)
   }
   const body = JSON.stringify({ v: 1, ...stub })
-  const base = label.replace(/[^\w.@# -]/g, '_')
+  // Letters and digits of any script stay (a Japanese or accented name keeps its tab title); separators never do.
+  const base = label.replace(/[^\p{L}\p{M}\p{N}_.@# ()-]/gu, '_')
   // Two files named alike in different folders must not share a stub, or one tab would show the other.
   for (let n = 0; ; n++) {
     const name = `${base}${n ? ` (${n + 1})` : ''}.scmdiff`
@@ -246,14 +251,55 @@ export default function activate(orca: OrcaWorkerApi): void {
   }
 
   /** Which unfinished operation, if any, left this repository's control files behind. */
-  async function operation(cwd: string): Promise<'merge' | 'rebase' | 'cherry-pick' | null> {
+  async function operation(cwd: string): Promise<'merge' | 'rebase' | 'cherry-pick' | 'revert' | null> {
     // In a linked worktree these files live in that worktree's own git dir, which this resolves.
     const dir = resolve(cwd, (await git(cwd, ['rev-parse', '--git-dir'])).stdout.trim())
     const has = (name: string) => existsSync(join(dir, name))
     if (has('rebase-merge') || has('rebase-apply')) return 'rebase'
     if (has('MERGE_HEAD')) return 'merge'
     if (has('CHERRY_PICK_HEAD')) return 'cherry-pick'
+    if (has('REVERT_HEAD')) return 'revert'
     return null
+  }
+
+  /**
+   * Runs a command that can stop on conflicts (merge, rebase, cherry-pick, revert, stash apply, pull). Git exits
+   * non-zero when it stops there, but that is the expected next step, not a failure: the fresh status shows the
+   * conflicts. Only conflicts this command created count, so a refusal on top of earlier ones still surfaces.
+   */
+  async function mayConflict(cwd: string, run: () => Promise<unknown>): Promise<boolean> {
+    const before = (await status(cwd)).conflicts.length
+    try {
+      await run()
+      return false
+    } catch (e) {
+      if ((await status(cwd)).conflicts.length > before) return true
+      throw e
+    }
+  }
+
+  /** Finishing a stopped operation must not happen while a conflicted file is still unresolved. */
+  async function assertNoConflicts(cwd: string): Promise<void> {
+    const n = (await status(cwd)).conflicts.length
+    if (n) throw coded('unresolved_conflicts', `Resolve the ${n === 1 ? 'conflicted file' : `${n} conflicted files`} first.`)
+  }
+
+  /** Conflicted files among `paths` (or under them, for a folder) that still hold conflict-marker lines. */
+  async function filesWithMarkers(cwd: string, paths: string[]): Promise<string[]> {
+    const unmerged = (await git(cwd, ['diff', '--name-only', '--diff-filter=U', '-z'])).stdout.split('\0').filter(Boolean)
+    const asked = paths.map((p) => p.replace(/\/+$/, ''))
+    const under = (file: string) => asked.some((p) => p === '.' || p === file || file.startsWith(p + '/'))
+    return unmerged.filter((file) => {
+      if (!under(file)) return false
+      try {
+        const buf = readFileSync(join(cwd, file))
+        // A binary file has no text markers; a huge one is not scanned.
+        if (buf.length > 5_000_000 || buf.subarray(0, 8000).includes(0)) return false
+        return hasMarkers(buf.toString('utf8'))
+      } catch {
+        return false // deleted on disk: nothing to scan
+      }
+    })
   }
 
   // Line counts of untracked files, remembered by size and modification time so the 3-second poll never re-reads one.
@@ -346,9 +392,26 @@ export default function activate(orca: OrcaWorkerApi): void {
     return { text: truncated ? result.stdout.slice(0, MAX_DIFF_BYTES) : result.stdout, truncated }
   })
 
-  orca.panels.handle('scm.stage', ({ workspaceId, paths }) => {
+  orca.panels.handle('scm.stage', ({ workspaceId, paths, force, deletion }) => {
     assertSafePaths(paths)
-    return mutate(workspaceId, async (cwd) => void (await git(cwd, ['add', '-A', '--', ...paths])))
+    return mutate(workspaceId, async (cwd) => {
+      // VS Code's "Delete File" answer to a modify/delete conflict.
+      if (deletion === 'delete') {
+        // Only ever for a file one side deleted: anything else is refused before git rm runs.
+        for (const p of paths) {
+          if (!['DU', 'UD'].includes((await conflictCode(cwd, p)) ?? '')) throw coded('invalid_params', `${p} is not a modify/delete conflict.`)
+        }
+        await git(cwd, ['rm', '-f', '-q', '--', ...paths])
+        return
+      }
+      // Staging a conflicted file marks it resolved; with the markers still in it, that would commit them.
+      const marked = force ? [] : await filesWithMarkers(cwd, paths)
+      if (marked.length) {
+        const what = marked.length === 1 ? basename(marked[0]) : `${marked.length} files`
+        throw coded('conflict_markers', `${what} still ${marked.length === 1 ? 'has' : 'have'} conflict markers (<<<<<<< and >>>>>>>). Edit ${marked.length === 1 ? 'it' : 'them'}, or accept a side.`)
+      }
+      await git(cwd, ['add', '-A', '--', ...paths])
+    })
   })
 
   orca.panels.handle('scm.unstage', ({ workspaceId, paths }) => {
@@ -381,15 +444,22 @@ export default function activate(orca: OrcaWorkerApi): void {
     const text = message.trim()
     return mutate(workspaceId, async (cwd) => {
       const op = await operation(cwd)
+      // `add -A` below, or a commit with an unmerged index, would record files with their conflict markers.
+      await assertNoConflicts(cwd)
       // "Commit All" stages everything first, "Commit Staged" refuses to run with nothing staged, as in VS Code.
       if (scope === 'all') await git(cwd, ['add', '-A'])
       else if (scope === 'staged' && (await status(cwd)).staged.length === 0) throw new Error('There are no staged changes to commit.')
       // Mid-operation, an empty message means "use the one Git prepared" (MERGE_MSG and friends).
       if (!text && !amend && !op) throw coded('invalid_params', 'Enter a commit message.')
       if (op === 'rebase' && !amend) {
-        // `rebase --continue` would open an editor; `true` accepts the prepared message instead.
-        await git(cwd, ['rebase', '--continue'], [0], { GIT_EDITOR: 'true' })
+        // `rebase --continue` would open an editor; `true` accepts the prepared message instead. The next commit
+        // replayed may conflict too: that stop is the next step, shown by the fresh status.
+        await mayConflict(cwd, () => git(cwd, ['rebase', '--continue'], [0], { GIT_EDITOR: 'true' }))
         return
+      }
+      if ((op === 'cherry-pick' || op === 'revert') && !amend && (await status(cwd)).staged.length === 0) {
+        // Taking "ours" can leave nothing of the picked commit; git would refuse with a hint about --allow-empty.
+        throw coded('empty_after_resolve', `Nothing is left to commit after resolving. Skip this ${op}, or abort it.`)
       }
       const args = ['commit', ...(amend ? ['--amend'] : []), ...(signoff ? ['--signoff'] : [])]
       args.push(...(text ? ['-m', text] : ['--no-edit']))
@@ -471,6 +541,15 @@ export default function activate(orca: OrcaWorkerApi): void {
     })
   )
 
+  orca.panels.handle('scm.skip', ({ workspaceId }) =>
+    mutate(workspaceId, async (cwd) => {
+      const op = await operation(cwd)
+      if (op !== 'rebase' && op !== 'cherry-pick' && op !== 'revert') throw coded('invalid_params', 'Only a rebase, cherry-pick or revert can skip a commit.')
+      // Skipping during a rebase replays the next commit, which may stop on its own conflicts.
+      await mayConflict(cwd, () => git(cwd, [op, '--skip'], [0], { GIT_EDITOR: 'true' }))
+    })
+  )
+
   orca.panels.handle('scm.branches', async ({ workspaceId }) => {
     const cwd = await folder(workspaceId)
     const out = await git(cwd, [
@@ -511,14 +590,18 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle('scm.branchAction', ({ workspaceId, action, name, newName }) =>
     mutate(workspaceId, async (cwd) => {
       const current = (await git(cwd, ['symbolic-ref', '--short', '-q', 'HEAD'], [0, 1])).stdout.trim()
+      if (action === 'merge' || action === 'rebase') {
+        const op = await operation(cwd)
+        if (op) throw new Error(`Finish or abort the ${op} first.`)
+      }
       if (action === 'merge') {
         const branch = cleanRefName(name, 'branch name')
         if (branch === current) throw new Error('A branch cannot be merged into itself.')
-        await git(cwd, ['merge', '--no-edit', branch])
+        await mayConflict(cwd, () => git(cwd, ['merge', '--no-edit', branch]))
       } else if (action === 'rebase') {
         const branch = cleanRefName(name, 'branch name')
         if (branch === current) throw new Error('A branch cannot be rebased onto itself.')
-        await git(cwd, ['rebase', branch], [0], { GIT_EDITOR: 'true' })
+        await mayConflict(cwd, () => git(cwd, ['rebase', branch], [0], { GIT_EDITOR: 'true' }))
       } else if (action === 'delete' || action === 'forceDelete') {
         const branch = cleanRefName(name, 'branch name')
         if (branch === current) throw new Error('Switch to another branch before deleting this one.')
@@ -610,7 +693,14 @@ export default function activate(orca: OrcaWorkerApi): void {
     mutate(workspaceId, async (cwd) => {
       // A remote and branch only ever reach git as separate, validated arguments ("Pull from…", "Push to…").
       const to = remote ? [cleanRemoteName(remote), ...(branch ? [cleanRefName(branch, 'branch name')] : [])] : []
-      const pull = () => git(cwd, ['pull', ...(rebase ? ['--rebase'] : []), ...to])
+      // With neither pull.rebase nor pull.ff set, git refuses a diverged pull with a page of hints. Merge then, as
+      // VS Code's Pull does, and leave whatever the person configured alone.
+      const pull = async () => {
+        const configured = await Promise.all(['pull.rebase', 'pull.ff'].map(async (k) => (await git(cwd, ['config', '--get', k], [0, 1])).code === 0))
+        const how = rebase ? ['--rebase'] : configured.some(Boolean) ? [] : ['--no-rebase']
+        // True when the pull stopped on conflicts, which leaves a merge or rebase to finish here.
+        return mayConflict(cwd, () => git(cwd, ['pull', ...how, ...to], [0], { GIT_EDITOR: 'true' }))
+      }
       const push = async () => {
         const current = await status(cwd)
         const lease = force ? ['--force-with-lease'] : []
@@ -622,8 +712,8 @@ export default function activate(orca: OrcaWorkerApi): void {
       else if (action === 'pull') await pull()
       else if (action === 'push') await push()
       else {
-        await pull()
-        await push()
+        // A pull that stopped on conflicts has nothing finished to push yet.
+        if (!(await pull())) await push()
       }
     })
   )
@@ -1616,12 +1706,12 @@ export default function activate(orca: OrcaWorkerApi): void {
       if (op) throw new Error(`Finish or abort the current ${op} first.`)
       const parents = (await git(cwd, ['rev-list', '--parents', '-n1', hash])).stdout.trim().split(' ').length - 1
       const mainline = parents > 1 ? ['-m', '1'] : []
-      if (action === 'cherry-pick') await git(cwd, ['cherry-pick', ...mainline, hash])
-      else if (action === 'revert') await git(cwd, ['revert', '--no-edit', ...mainline, hash])
+      if (action === 'cherry-pick') await mayConflict(cwd, () => git(cwd, ['cherry-pick', ...mainline, hash]))
+      else if (action === 'revert') await mayConflict(cwd, () => git(cwd, ['revert', '--no-edit', ...mainline, hash]))
       else if (action === 'reset') {
         if (mode !== 'soft' && mode !== 'mixed' && mode !== 'hard') throw coded('invalid_params', 'Choose soft, mixed or hard.')
         await git(cwd, ['reset', `--${mode}`, hash])
-      } else if (action === 'rebase') await git(cwd, ['rebase', hash])
+      } else if (action === 'rebase') await mayConflict(cwd, () => git(cwd, ['rebase', hash], [0], { GIT_EDITOR: 'true' }))
       else if (action === 'checkout') await git(cwd, ['switch', '--detach', hash])
       else if (action === 'branch') {
         const branch = cleanRefName(name, 'branch name')
@@ -1771,6 +1861,293 @@ export default function activate(orca: OrcaWorkerApi): void {
     return { opened: true as const }
   })
 
+  /* ---------- conflict editor: VS Code's merge-conflict CodeLens actions, applied to the file's text ---------- */
+
+  /** A file inside the worktree to read or rewrite: never through a link, never outside the checkout. */
+  function conflictTarget(cwd: string, path: string): string {
+    const file = join(cwd, path)
+    const st = lstatOrNull(file)
+    if (st && (st.isSymbolicLink() || !st.isFile())) throw coded('invalid_params', `${path} is not a regular file.`)
+    const root = realpathSync(cwd)
+    const parent = existsSync(dirname(file)) ? realpathSync(dirname(file)) : root
+    if (parent !== root && !parent.startsWith(root + sep)) throw coded('invalid_params', `${path} is outside the worktree.`)
+    return file
+  }
+
+  const sha1 = (buf: Buffer) => createHash('sha1').update(buf).digest('hex')
+
+  /** Git's two-letter code for one unmerged path, from the index stages it has: cheap enough to poll. */
+  async function conflictCode(cwd: string, path: string): Promise<string | null> {
+    const out = (await git(cwd, ['ls-files', '-u', '-z', '--', path])).stdout
+    const stages = new Set(out.split('\0').filter(Boolean).map((rec) => /^\d+ [0-9a-f]+ (\d)\t/.exec(rec)?.[1]))
+    if (!stages.size) return null
+    const key = ['1', '2', '3'].map((n) => (stages.has(n) ? n : '')).join('')
+    // 1 = common ancestor, 2 = ours, 3 = theirs: which of them exist says what kind of conflict it is.
+    return ({ '123': 'UU', '23': 'AA', '12': 'UD', '13': 'DU', '2': 'AU', '3': 'UA', '1': 'DD' } as Record<string, string>)[key] ?? 'UU'
+  }
+
+  /** One of git's index stages of a conflicted path as text (1 base, 2 ours, 3 theirs), or null if absent, binary or huge. */
+  async function stageText(cwd: string, path: string, stage: 1 | 2 | 3): Promise<string | null> {
+    const out = await git(cwd, ['cat-file', 'blob', `:${stage}:${path}`], [0, 128])
+    if (out.code !== 0 || out.stdout.length > 5_000_000 || out.stdout.slice(0, 8000).includes('\0')) return null
+    return out.stdout
+  }
+
+  const basesCache = new Map<string, BlockBases>()
+  const MERGE_FILE_OK = Array.from({ length: 128 }, (_, i) => i) // merge-file exits with the number of conflicts
+
+  /**
+   * The common ancestor of each block. Git's default conflict style writes no `|||||||` section, so the ancestor
+   * is rebuilt: `git merge-file` re-merges stages 2 and 1 and 3 with ancestors, and a block takes the base of the
+   * re-merged block whose two sides are exactly its own. One that cannot be matched (edited by hand, or merged
+   * differently) stays null, and every action that needs its base is turned off.
+   */
+  async function blockBases(cwd: string, path: string, hash: string, parsed: ParsedFile): Promise<BlockBases> {
+    const blocks = parsed.blocks
+    const own: BlockBases = blocks.map((b) => (b.ancestor !== null ? b.base : null))
+    if (!blocks.length || own.every((b) => b)) return own
+    const key = `${path}\0${hash}`
+    const cached = basesCache.get(key)
+    if (cached) return cached
+    const [base, ours, theirs] = await Promise.all([stageText(cwd, path, 1), stageText(cwd, path, 2), stageText(cwd, path, 3)])
+    if (ours === null || theirs === null) return own
+    // No stage 1 with both sides present (added by both): the ancestor is empty, which is a real answer.
+    if (base === null && (await conflictCode(cwd, path)) !== 'AA') return own
+    const dir = mkdtempSync(join(tmpdir(), 'gitscope-merge-'))
+    try {
+      const files = ['ours', 'base', 'theirs'].map((n) => join(dir, n))
+      writeFileSync(files[0], ours); writeFileSync(files[1], base ?? ''); writeFileSync(files[2], theirs)
+      const remerged: ConflictBlock[][] = []
+      // zdiff3 trims common lines the way git's default style does, so its blocks line up best; diff3 is the fallback.
+      // Git's own merge (ort) diffs with histogram, so that pass comes first; an older git without the flag exits 129.
+      for (const opts of [['--zdiff3', '--diff-algorithm=histogram'], ['--zdiff3'], ['--diff3']]) {
+        const out = await git(cwd, ['merge-file', '-p', ...opts, ...files], [...MERGE_FILE_OK, 129])
+        if (out.code <= 127) remerged.push(parseConflicts(out.stdout).blocks)
+      }
+      const same = (a: string[], b: string[]) => a.length === b.length && a.every((x, i) => x === b[i])
+      const found = own.slice()
+      for (const candidates of remerged) {
+        let from = 0
+        blocks.forEach((b, i) => {
+          if (found[i]) return
+          const j = candidates.findIndex((c, k) => k >= from && same(c.current, b.current) && same(c.incoming, b.incoming))
+          if (j >= 0 && candidates[j].ancestor !== null) { found[i] = candidates[j].base; from = j + 1 }
+        })
+      }
+      // Blocks no re-merge shaped the same way: the ancestor between the unchanged lines around them, if both sides agree.
+      if (found.some((b) => !b)) {
+        const inferred = basesFromInputs(parsed, splitLines(base ?? '').lines, splitLines(ours).lines, splitLines(theirs).lines)
+        blocks.forEach((_, i) => { if (!found[i]) found[i] = inferred[i] })
+      }
+      if (basesCache.size > 20) basesCache.delete(basesCache.keys().next().value as string)
+      basesCache.set(key, found)
+      return found
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }
+
+  async function readConflict(cwd: string, path: string) {
+    const code = await conflictCode(cwd, path)
+    const file = conflictTarget(cwd, path)
+    const base = { path, conflict: code, lines: [] as string[], blocks: [] as ConflictBlock[], bases: [] as BlockBases, combos: [] as ({ incoming: string[] | null; current: string[] | null } | null)[] }
+    if (!existsSync(file)) return { ...base, hash: 'missing', unreadable: 'missing' as const }
+    const buf = readFileSync(file)
+    const hash = sha1(buf)
+    if (buf.length > 5_000_000) return { ...base, hash, unreadable: 'large' as const }
+    if (buf.subarray(0, 8000).includes(0)) return { ...base, hash, unreadable: 'binary' as const }
+    const parsed = parseConflicts(buf.toString('utf8'))
+    const bases = code ? await blockBases(cwd, path, hash, parsed).catch(() => parsed.blocks.map(() => null)) : parsed.blocks.map(() => null)
+    // Accept Combination is offered only where both sides' edits apply to the ancestor without overlapping.
+    const combos = parsed.blocks.map((b, i) => {
+      const incoming = combination(b, 'incoming', bases[i]), current = combination(b, 'current', bases[i])
+      return incoming || current ? { incoming, current } : null
+    })
+    return { ...base, hash, lines: parsed.lines, eol: parsed.eol, finalEol: parsed.finalEol, blocks: parsed.blocks, bases, combos }
+  }
+
+  /** Rewrites a conflicted file from its current text, refusing if it changed since the editor read it. */
+  function rewriteConflict(cwd: string, path: string, hash: string, change: (text: string) => string): string {
+    const file = conflictTarget(cwd, path)
+    const buf = existsSync(file) ? readFileSync(file) : null
+    const stale = () => coded('conflict', `${basename(path)} changed since it was shown. It has been reloaded; try again.`)
+    if (!buf || sha1(buf) !== hash) throw stale()
+    const before = buf.toString('utf8')
+    writeFileSync(file, change(before))
+    // The text it replaced, so the editor can undo the change exactly (line endings included).
+    return before
+  }
+
+  const SIDES = new Set(['current', 'incoming', 'both', 'both-incoming'])
+  /** Sides that need a block's ancestor, which is looked up first: only the merge editor's Complete Merge sends them. */
+  const BASE_SIDES = new Set(['base', 'combine-incoming', 'combine-current'])
+  const assertSide = (side: unknown, allowBase = false): Side => {
+    if (typeof side !== 'string' || !(SIDES.has(side) || (allowBase && BASE_SIDES.has(side)))) throw coded('invalid_params', `Unknown side: ${String(side)}`)
+    return side as Side
+  }
+  /** A merge editor choice: a side, or the Result's hand-edited lines for that block. */
+  const assertChoice = (c: unknown): Choice => {
+    if (c === null) return null
+    if (typeof c === 'object' && c && Array.isArray((c as { lines?: unknown }).lines)) {
+      const lines = (c as { lines: unknown[] }).lines
+      if (lines.length > 200_000 || lines.some((l) => typeof l !== 'string' || /[\r\n]/.test(l))) throw coded('invalid_params', 'Invalid edited lines.')
+      return { lines: lines as string[] }
+    }
+    return assertSide(c, true)
+  }
+
+  orca.panels.handle('scm.conflictRead', async ({ workspaceId, path }) => {
+    assertSafePaths([path])
+    return readConflict(await folder(workspaceId), path)
+  })
+
+  orca.panels.handle('scm.conflictApply', async ({ workspaceId, path, which, side, hash }) => {
+    assertSafePaths([path])
+    const chosen = assertSide(side)
+    if (which !== 'all' && !(Number.isInteger(which) && which >= 0)) throw coded('invalid_params', 'Pick a conflict.')
+    const cwd = await folder(workspaceId)
+    const undo = rewriteConflict(cwd, path, String(hash), (text) => {
+      if (which !== 'all' && !parseConflicts(text).blocks[which]) throw coded('conflict', 'That conflict is already resolved.')
+      return resolveConflicts(text, which, chosen)
+    })
+    return { ...(await readConflict(cwd, path)), undo }
+  })
+
+  /** Undo / Redo in the conflict editor: puts back a text the editor was given by an earlier change. */
+  orca.panels.handle('scm.conflictRestore', async ({ workspaceId, path, text, hash }) => {
+    assertSafePaths([path])
+    if (typeof text !== 'string' || text.length > 5_000_000) throw coded('invalid_params', 'Nothing to restore.')
+    const cwd = await folder(workspaceId)
+    const undo = rewriteConflict(cwd, path, String(hash), () => text)
+    return { ...(await readConflict(cwd, path)), undo }
+  })
+
+  /**
+   * Who each side of the conflict is, for the merge editor's pane headers (VS Code shows the commit and its ref),
+   * and the last commit that changed the file on each side: Open Changes with Previous / Next Revision.
+   */
+  orca.panels.handle('scm.conflictSides', async ({ workspaceId, path }) => {
+    assertSafePaths([path])
+    const cwd = await folder(workspaceId)
+    const commit = async (ref: string) => {
+      const out = await git(cwd, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], [0, 1])
+      return out.code === 0 ? out.stdout.trim() : null
+    }
+    const describe = async (hash: string | null, symbolic: string | null) => {
+      if (!hash) return null
+      let ref = symbolic
+      if (!ref) {
+        const refs = await git(cwd, ['for-each-ref', '--points-at', hash, '--format=%(refname)', 'refs/heads', 'refs/remotes', 'refs/tags'], [0, 1])
+        ref = refs.stdout.split('\n').map((r) => r.trim()).find((r) => r && !r.endsWith('/HEAD')) ?? null
+      }
+      const last = await git(cwd, ['log', '-1', '--no-show-signature', '--format=%H', hash, '--', path], [0, 128])
+      return { hash, ref, last: last.code === 0 && last.stdout.trim() ? last.stdout.trim() : null }
+    }
+    const head = await git(cwd, ['symbolic-ref', '-q', 'HEAD'], [0, 1])
+    let incoming: string | null = null
+    for (const ref of ['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'REBASE_HEAD']) if ((incoming = await commit(ref))) break
+    return {
+      current: await describe(await commit('HEAD'), head.code === 0 ? head.stdout.trim() || null : null),
+      incoming: await describe(incoming, null)
+    }
+  })
+
+  orca.panels.handle('scm.conflictWrite', async ({ workspaceId, path, choices, hash, stage }) => {
+    assertSafePaths([path])
+    if (!Array.isArray(choices) || choices.length > 10_000) throw coded('invalid_params', 'Invalid choices.')
+    const picked = choices.map(assertChoice)
+    const cwd = await folder(workspaceId)
+    // The ancestors are looked up here, from git, never taken from the editor; the hash check below pins the text.
+    let bases: BlockBases | undefined
+    if (picked.some((c) => typeof c === 'string' && BASE_SIDES.has(c))) {
+      const file = conflictTarget(cwd, path)
+      const buf = existsSync(file) ? readFileSync(file) : null
+      if (buf && sha1(buf) === String(hash)) {
+        const parsedFile = parseConflicts(buf.toString('utf8'))
+        const blocks = parsedFile.blocks
+        bases = await blockBases(cwd, path, String(hash), parsedFile)
+        if (picked.some((c, i) => c === 'base' && !bases?.[i])) throw coded('invalid_params', 'The common ancestor of that conflict is not known, so it cannot be reset to base.')
+        if (picked.some((c, i) => (c === 'combine-incoming' || c === 'combine-current') && !combination(blocks[i], c === 'combine-incoming' ? 'incoming' : 'current', bases?.[i]))) {
+          throw coded('invalid_params', 'The two sides of that conflict change the same lines, so they cannot be combined.')
+        }
+      }
+    }
+    const undo = rewriteConflict(cwd, path, String(hash), (text) => {
+      if (parseConflicts(text).blocks.length !== picked.length) throw coded('conflict', `${basename(path)} changed since it was shown. It has been reloaded; try again.`)
+      try { return resolveConflicts(text, picked, bases) } catch (e) { throw e instanceof RangeError ? coded('invalid_params', e.message) : e }
+    })
+    // Complete Merge: VS Code stages the result in the same step.
+    if (stage) await git(cwd, ['add', '--', path])
+    return { ...(await readConflict(cwd, path)), undo }
+  })
+
+  orca.panels.handle('scm.conflictAcceptFiles', ({ workspaceId, paths, side }) => {
+    assertSafePaths(paths)
+    const chosen = assertSide(side)
+    return mutate(workspaceId, async (cwd) => {
+      // VS Code's acceptAllResources: every block in each file takes the side; the files stay unstaged.
+      for (const path of paths) {
+        const file = conflictTarget(cwd, path)
+        if (!existsSync(file)) continue
+        const buf = readFileSync(file)
+        if (buf.length > 5_000_000 || buf.subarray(0, 8000).includes(0)) continue
+        const text = buf.toString('utf8')
+        if (parseConflicts(text).blocks.length) writeFileSync(file, resolveConflicts(text, 'all', chosen))
+      }
+    })
+  })
+
+  orca.panels.handle('scm.conflictOpen', async ({ workspaceId, path, merge, base }) => {
+    assertSafePaths([path])
+    const cwd = await folder(workspaceId)
+    // `base`: the merge editor's Open Base File, a read-only view of the common ancestor (git's stage 1).
+    const stub = base ? { workspaceId, kind: 'conflict', path, base: true } : { workspaceId, kind: 'conflict', path, merge: !!merge }
+    const relative = await writeDiffStub(cwd, stub, `${basename(path)} (${base ? 'base' : merge ? 'merge' : 'conflicts'})`)
+    await orca.host.call('editor.open', { workspaceId, path: relative })
+    return { opened: true as const }
+  })
+
+  /** The common ancestor's text (Show Base, Open Base File). Null when there is none (added by both) or it is binary. */
+  orca.panels.handle('scm.conflictBase', async ({ workspaceId, path }) => {
+    assertSafePaths([path])
+    const cwd = await folder(workspaceId)
+    const code = await conflictCode(cwd, path)
+    if (!code) return { text: null, reason: 'resolved' as const }
+    const text = await stageText(cwd, path, 1)
+    return text === null ? { text: null, reason: code === 'AA' || code === 'UA' || code === 'AU' ? 'added' as const : 'unreadable' as const } : { text }
+  })
+
+  /** Compare Input With Base: what one side changed since the common ancestor, as a patch. */
+  /**
+   * Show Non-Conflicting Changes: each side's own file (stages 3 and 2) with the working file's conflicts found in
+   * it and its changes against the ancestor marked. A side is null when its file or the mapping is not available.
+   */
+  orca.panels.handle('scm.conflictInputs', async ({ workspaceId, path }) => {
+    assertSafePaths([path])
+    const cwd = await folder(workspaceId)
+    const file = conflictTarget(cwd, path)
+    if (!existsSync(file)) return { hash: 'missing', incoming: null, current: null }
+    const buf = readFileSync(file)
+    const hash = sha1(buf)
+    if (buf.length > 5_000_000 || buf.subarray(0, 8000).includes(0)) return { hash, incoming: null, current: null }
+    const parsed = parseConflicts(buf.toString('utf8'))
+    const [base, ours, theirs] = await Promise.all([stageText(cwd, path, 1), stageText(cwd, path, 2), stageText(cwd, path, 3)])
+    const baseLines = splitLines(base ?? '').lines
+    const view = (text: string | null, side: 'incoming' | 'current') => (text === null ? null : mapInput(parsed, side, splitLines(text).lines, baseLines))
+    return { hash, incoming: view(theirs, 'incoming'), current: view(ours, 'current') }
+  })
+
+  orca.panels.handle('scm.conflictBaseDiff', async ({ workspaceId, path, side }) => {
+    assertSafePaths([path])
+    if (side !== 'current' && side !== 'incoming') throw coded('invalid_params', `Unknown side: ${String(side)}`)
+    const cwd = await folder(workspaceId)
+    const stage = side === 'current' ? 2 : 3
+    const out = await git(cwd, ['diff', '--no-color', '--no-ext-diff', `:1:${path}`, `:${stage}:${path}`], [0, 1, 128])
+    if (out.code === 128) return { text: '', truncated: false, noBase: true }
+    const truncated = out.stdout.length > MAX_DIFF_BYTES
+    return { text: truncated ? out.stdout.slice(0, MAX_DIFF_BYTES) : out.stdout, truncated, noBase: false }
+  })
+
   orca.panels.handle('scm.log', async ({ workspaceId, limit, skip, all }) => {
     const cwd = await folder(workspaceId)
     const n = Math.min(Math.max(Math.trunc(limit) || 30, 1), 500)
@@ -1863,6 +2240,52 @@ export default function activate(orca: OrcaWorkerApi): void {
     return { opened: true as const }
   })
 
+  /**
+   * The base branch VS Code's Compare with Merge Base uses, found the same way but read-only (VS Code also saves its
+   * guess in git config): `branch.<name>.vscode-merge-base`, else the branch it was created from (its upstream when
+   * that was a local branch), else the remote's default branch.
+   */
+  async function branchBase(cwd: string, branch: string): Promise<string | null> {
+    const exists = async (ref: string) => !ref.startsWith('-') && (await git(cwd, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], [0, 1])).code === 0
+    const remote = async (name: string) => (name && (await exists(`refs/remotes/${name}`)) ? name : null)
+    const saved = (await git(cwd, ['config', '--get', `branch.${branch}.vscode-merge-base`], [0, 1])).stdout.trim()
+    const fromConfig = await remote(saved)
+    if (fromConfig) return fromConfig
+    const created = (await git(cwd, ['reflog', 'show', '--format=%gs', `refs/heads/${branch}`, '--'], [0, 128])).stdout
+      .split('\n').map((l) => /^branch: Created from (.+)$/.exec(l.trim())?.[1]).filter((n): n is string => !!n)
+    if (created.length === 1 && created[0] !== 'HEAD') {
+      const from = created[0].replace(/^refs\/(heads|remotes)\//, '')
+      const asRemote = await remote(from)
+      if (asRemote) return asRemote
+      if (await exists(`refs/heads/${from}`)) {
+        const up = await git(cwd, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', `refs/heads/${from}@{upstream}`], [0, 128])
+        const name = await remote(up.code === 0 ? up.stdout.trim() : '')
+        if (name) return name
+      }
+    }
+    const upstreamRemote = (await git(cwd, ['config', '--get', `branch.${branch}.remote`], [0, 1])).stdout.trim() || 'origin'
+    const head = await git(cwd, ['symbolic-ref', '-q', `refs/remotes/${upstreamRemote}/HEAD`], [0, 1, 128])
+    return head.code === 0 ? await remote(head.stdout.trim().replace(/^refs\/remotes\//, '')) : null
+  }
+
+  orca.panels.handle('scm.compareMergeBase', async ({ workspaceId, hash }) => {
+    assertSafeHash(hash)
+    const cwd = await folder(workspaceId)
+    const head = await git(cwd, ['symbolic-ref', '-q', '--short', 'HEAD'], [0, 1])
+    if (head.code !== 0) throw coded('invalid_params', 'No branch is checked out, so it has no base branch to compare with.')
+    const branch = head.stdout.trim()
+    const base = await branchBase(cwd, branch)
+    if (!base) throw coded('not_found', `No base branch is known for ${branch}.`)
+    const from = (await git(cwd, ['rev-parse', '--verify', `refs/remotes/${base}^{commit}`])).stdout.trim()
+    const to = await compareRef(cwd, hash)
+    const short = to.slice(0, 7)
+    // VS Code says this as information, not as an error.
+    if ((await git(cwd, ['diff', '--quiet', from, to], [0, 1])).code === 0) return { opened: false as const, base, message: `There are no changes between "${base}" and "${short}".` }
+    const relative = await writeDiffStub(cwd, { workspaceId, kind: 'compare', from, to, fromLabel: base, toLabel: short }, `${base} vs ${short}`)
+    await orca.host.call('editor.open', { workspaceId, path: relative })
+    return { opened: true as const, base }
+  })
+
   orca.panels.handle('scm.compareFiles', async ({ workspaceId, from, to }) => {
     assertSafeHash(from)
     if (to !== undefined) assertSafeHash(to)
@@ -1896,7 +2319,9 @@ export default function activate(orca: OrcaWorkerApi): void {
       throw coded('invalid_params', `Unknown stash action: ${String(action)}`)
     }
     return mutate(workspaceId, async (cwd) => {
-      await git(cwd, ['stash', action, `stash@{${index}}`])
+      // An apply or pop can stop on conflicts; git then keeps the stash, even for a pop.
+      if (action === 'drop') await git(cwd, ['stash', action, `stash@{${index}}`])
+      else await mayConflict(cwd, () => git(cwd, ['stash', action, `stash@{${index}}`]))
     })
   })
 

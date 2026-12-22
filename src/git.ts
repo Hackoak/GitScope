@@ -31,7 +31,8 @@ export function parseStatus(raw: string): ScmStatus {
     if (xy === '??') {
       status.changes.push({ path, letter: 'U' })
     } else if (CONFLICT_CODES.has(xy)) {
-      status.conflicts.push({ path, letter: '!' })
+      // The two-letter code stays: it says which kind of conflict this is (both modified, deleted by them...).
+      status.conflicts.push({ path, letter: '!', conflict: xy })
     } else {
       if (x !== ' ') status.staged.push(entry(path, x, from))
       if (y !== ' ') status.changes.push(entry(path, y, from))
